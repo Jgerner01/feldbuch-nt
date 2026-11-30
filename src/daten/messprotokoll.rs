@@ -36,7 +36,7 @@ pub const ROH_TRENNER: &str = " | ";
 const GNSS_SPALTEN: usize = 9;
 
 /// Spalten des Messprotokolls.
-pub const SPALTEN: [&str; 43] = [
+pub const SPALTEN: [&str; 44] = [
     "LfdNr",
     "Zeit",
     "Ereignis",
@@ -80,6 +80,7 @@ pub const SPALTEN: [&str; 43] = [
     "Neu",
     "Text",
     "Roh",
+    "LOCK",
 ];
 
 /// Quellen eines Eintrags.
@@ -228,6 +229,8 @@ pub struct Eintrag {
     pub neu: String,
     pub text: String,
     pub roh: String,
+    /// LOCK-Zustand bei der Messung (leer bei Geräten ohne Zielverfolgung).
+    pub lock: String,
 }
 
 fn zahl(wert: Option<f64>, stellen: usize) -> String {
@@ -303,6 +306,7 @@ impl Eintrag {
         self.kompensator = kompensator_ok(m.kreuz_neigung_rad, m.laengs_neigung_rad);
         self.quelle = QUELLE_GERAET.to_string();
         self.roh = m.rohdaten.clone();
+        self.lock = m.lock_status.clone().unwrap_or_default();
         if !m.quelle.is_empty() {
             self.text = format!("Format {}", m.quelle);
         }
@@ -426,6 +430,7 @@ impl Eintrag {
             self.neu.clone(),
             einzeilig(&self.text),
             einzeilig(&self.roh),
+            self.lock.clone(),
         ]);
         v
     }
@@ -473,6 +478,7 @@ impl Eintrag {
             neu: t("Neu"),
             text: t("Text"),
             roh: t("Roh"),
+            lock: t("LOCK"),
         }
     }
 }
@@ -492,6 +498,8 @@ pub fn pfad(e: &Einstellungen) -> PathBuf {
 struct Zustand {
     /// Letzte LfdNr je Datei.
     lfd: HashMap<PathBuf, u64>,
+    /// Hat die vorhandene Datei die Spalte LOCK? (Projekte vor der Zielverfolgung haben sie nicht.)
+    mit_lock: HashMap<PathBuf, bool>,
     /// Ziel für Einträge ohne Projektzugriff (Gerät, Datenmanager): (Pfad, Projektname).
     aktiv: Option<(PathBuf, String)>,
     /// Schreibfehler zur Anzeige in der Oberfläche.
@@ -500,7 +508,7 @@ struct Zustand {
 
 fn zustand() -> &'static Mutex<Zustand> {
     static Z: OnceLock<Mutex<Zustand>> = OnceLock::new();
-    Z.get_or_init(|| Mutex::new(Zustand { lfd: HashMap::new(), aktiv: None, fehler: Vec::new() }))
+    Z.get_or_init(|| Mutex::new(Zustand { lfd: HashMap::new(), mit_lock: HashMap::new(), aktiv: None, fehler: Vec::new() }))
 }
 
 /// Setzt das Projekt für `schreibe_aktiv` (beim Laden eines Projekts).
@@ -523,6 +531,13 @@ fn kopf(projekt: &str) -> String {
     )
 }
 
+/// Enthält die Spaltenzeile der Datei die Spalte LOCK?
+fn kopf_hat_lock(pfad: &Path) -> io::Result<bool> {
+    let text = fs::read_to_string(pfad)?;
+    let kopf = text.lines().map(str::trim).find(|z| !z.is_empty() && !z.trim_start_matches('\u{feff}').starts_with('#'));
+    Ok(kopf.is_none_or(|k| k.split(TRENNER).any(|s| s.trim().trim_matches('"') == "LOCK")))
+}
+
 /// Hängt einen Eintrag an; vergibt die laufende Nummer (und die Zeit, wenn leer). Liefert die LfdNr.
 pub fn schreibe_in(pfad: &Path, projekt: &str, mut eintrag: Eintrag) -> io::Result<u64> {
     let mut z = zustand().lock().map_err(|_| csv_basis::fehler("Messprotokoll gesperrt."))?;
@@ -535,6 +550,12 @@ pub fn schreibe_in(pfad: &Path, projekt: &str, mut eintrag: Eintrag) -> io::Resu
     if let Some(ordner) = pfad.parent() {
         fs::create_dir_all(ordner)?;
     }
+    let mit_lock = match (vorhanden, z.mit_lock.get(pfad)) {
+        (false, _) => true,
+        (true, Some(b)) => *b,
+        (true, None) => kopf_hat_lock(pfad)?,
+    };
+    z.mit_lock.insert(pfad.to_path_buf(), mit_lock);
     let mut datei = OpenOptions::new().create(true).append(true).open(pfad)?;
     if !vorhanden {
         datei.write_all(kopf(projekt).as_bytes())?;
@@ -543,7 +564,15 @@ pub fn schreibe_in(pfad: &Path, projekt: &str, mut eintrag: Eintrag) -> io::Resu
     if eintrag.zeit.is_empty() {
         eintrag.zeit = zeit_text(Local::now().naive_local());
     }
-    datei.write_all(format!("{}\r\n", csv_basis::zeile(eintrag.felder(), TRENNER)).as_bytes())?;
+    // In eine ältere Datei ohne Spalte LOCK kommt der Zustand in den Text, damit die Spaltenzahl gleich bleibt
+    if !mit_lock && !eintrag.lock.is_empty() {
+        eintrag = Eintrag { text: format!("{}LOCK={}", if eintrag.text.is_empty() { String::new() } else { format!("{}; ", eintrag.text) }, eintrag.lock), ..eintrag };
+    }
+    let mut felder = eintrag.felder();
+    if !mit_lock {
+        felder.pop();
+    }
+    datei.write_all(format!("{}\r\n", csv_basis::zeile(felder, TRENNER)).as_bytes())?;
     z.lfd.insert(pfad.to_path_buf(), eintrag.lfd_nr);
     Ok(eintrag.lfd_nr)
 }
@@ -951,6 +980,24 @@ mod tests {
         assert!(alle.iter().all(|a| a.quelle == QUELLE_IMPORT));
         // Ein zweiter Aufruf ändert nichts
         assert_eq!(erzeuge_startprotokoll(&e).unwrap(), 0);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn lock_spalte_und_aeltere_datei() {
+        let (e, dir) = einstellungen("lock");
+        let p = pfad(&e);
+        let messung = || Eintrag { lock: "LOCKED_IN".into(), ..Eintrag::neu(Ereignis::Messung) };
+        schreibe_in(&p, "x", messung()).unwrap();
+        assert_eq!(lese(&p).unwrap()[0].lock, "LOCKED_IN");
+        // Datei aus einer Version ohne Spalte LOCK: Spaltenzahl bleibt, der Zustand steht im Text
+        let alt = dir.join("alt-Messprotokoll.csv");
+        fs::write(&alt, format!("# alt\r\n{}\r\n", csv_basis::zeile(&SPALTEN[..43], TRENNER))).unwrap();
+        schreibe_in(&alt, "x", messung()).unwrap();
+        let text = fs::read_to_string(&alt).unwrap();
+        let felder = csv_basis::felder(text.lines().last().unwrap(), TRENNER).unwrap();
+        assert_eq!(felder.len(), 43);
+        assert!(lese(&alt).unwrap()[0].text.contains("LOCK=LOCKED_IN"));
         let _ = fs::remove_dir_all(dir);
     }
 

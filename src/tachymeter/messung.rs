@@ -73,6 +73,8 @@ pub struct TachymeterMessung {
     pub atm_temp_trock_c: Option<f64>,
     pub atm_temp_feucht_c: Option<f64>,
     pub atm_ppm: Option<f64>,
+    /// LOCK-Zustand bei der Messung (nur Geräte mit Zielverfolgung).
+    pub lock_status: Option<String>,
     pub bemerkung: String,
 }
 
@@ -111,6 +113,7 @@ impl Default for TachymeterMessung {
             atm_temp_trock_c: None,
             atm_temp_feucht_c: None,
             atm_ppm: None,
+            lock_status: None,
             bemerkung: String::new(),
         }
     }

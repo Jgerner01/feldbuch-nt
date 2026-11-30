@@ -23,7 +23,7 @@ impl Protokoll {
         match modell {
             TachymeterModell::TopconGts => Self::Topcon,
             TachymeterModell::GnssSapos | TachymeterModell::Manuell => Self::Keines,
-            TachymeterModell::TrimbleS3 => Self::GeoCom,
+            TachymeterModell::TrimbleS3 | TachymeterModell::LeicaIcr70 => Self::GeoCom,
             _ => match sprache {
                 Sprache::GeoCom => Self::GeoCom,
                 Sprache::GsiOnline => Self::GsiOnline,

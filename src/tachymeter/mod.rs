@@ -12,6 +12,7 @@ pub mod konfiguration;
 pub mod messablauf;
 pub mod messung;
 pub mod modell;
+pub mod robotik;
 pub mod schalter;
 pub mod testmessung;
 pub mod topcon;

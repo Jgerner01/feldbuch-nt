@@ -25,6 +25,7 @@ mod standpunkt_dialog;
 mod projekt_dialog;
 mod projektdaten_ansicht;
 mod rechenparameter_ansicht;
+mod robotik;
 mod tabelle;
 
 use eframe::egui;
@@ -220,6 +221,8 @@ impl FeldbuchApp {
             ),
         );
         let mut geraet = geraet::Geraet::aus_einstellungen(&projekt.einstellungen);
+        // Vorgaben und Rohprotokoll gelten schon beim Verbinden
+        geraet.setze_robotik(&projekt.rechenparameter.params.robotik, robotik::rohlog_pfad(&projekt.einstellungen));
         let mut meldungen = Vec::new();
         // Gespeichertes Gerät einmalig verbinden (nicht bei GNSS/manuell ohne Port)
         // (im Hintergrund, höchstens 10 s – das Fenster bleibt bedienbar)
@@ -624,8 +627,10 @@ impl eframe::App for FeldbuchApp {
             let _ = e.speichern();
         }
         self.geraet.setze_vorgabe(crate::tachymeter::einrichtung::Vorgabe::aus_einstellungen(&self.projekt.einstellungen));
+        let rohlog = robotik::rohlog_pfad(&self.projekt.einstellungen);
+        self.geraet.setze_robotik(&self.projekt.rechenparameter.params.robotik, rohlog);
         self.messprotokoll_beobachter.pruefe(&self.projekt.einstellungen, self.geraet.ist_verbunden(), self.geraet.reflektorlos, self.geraet.modell.name());
-        if self.geraet.verbindet() || self.geraet.test.is_some() || self.geraet.schalter.is_some() {
+        if self.geraet.dienst_laeuft() || self.geraet.verbindet() || self.geraet.test.is_some() || self.geraet.schalter.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         if let Some(fehler) = self.geraet.verbinde_fehler.take() {
@@ -684,6 +689,10 @@ impl eframe::App for FeldbuchApp {
     }
 
     fn on_exit(&mut self) {
+        // Instrument in Ruhe hinterlassen (LOCK, Tracking und Laserpointer aus)
+        if self.geraet.dienst_laeuft() {
+            self.geraet.trennen();
+        }
         if let Some(gnss) = self.gnss.as_mut() {
             gnss.beenden();
         }

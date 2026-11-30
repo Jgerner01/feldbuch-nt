@@ -755,6 +755,7 @@ impl DxfViewer {
             self.zeichne_transformationspunkte(&maler, &a, projekt);
         }
         self.zeichne_absteckziele(&maler, &a);
+        self.zeichne_prisma_live(&maler, &a, projekt);
         if self.gnss.aktiv {
             self.zeichne_gnss(&maler, &a);
         }

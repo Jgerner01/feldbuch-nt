@@ -98,6 +98,12 @@ pub(super) struct Absteckung {
     meldung: (String, Stufe),
     protokoll: ProtokollZiel,
     anfahren: bool,
+    /// Neues Ziel: bei Zielverfolgung selbst anfahren (Rechenparameter).
+    anfahren_wunsch: bool,
+    /// Laufende Abweichung des verfolgten Prismas.
+    live: Option<AbsteckAbweichung>,
+    letzter_klick: Option<std::time::Instant>,
+    in_toleranz_gemeldet: bool,
     /// Die Absteckung ist beendet (Viewer entfernt sie).
     pub fertig: bool,
 }
@@ -153,6 +159,10 @@ impl Absteckung {
             meldung: ("Zielpunkt im Plan antippen.".into(), Stufe::Info),
             protokoll: ProtokollZiel::neu(projekt),
             anfahren: false,
+            anfahren_wunsch: false,
+            live: None,
+            letzter_klick: None,
+            in_toleranz_gemeldet: false,
             fertig: false,
         }
     }
@@ -295,6 +305,9 @@ impl Absteckung {
                 self.messung = None;
                 self.melde(format!("Ziel {}: Fernrohr nach der Anzeige drehen, dann messen.", z.nr), Stufe::Info);
                 self.ziel = Some(z);
+                self.anfahren_wunsch = true;
+                self.live = None;
+                self.in_toleranz_gemeldet = false;
             }
             Danach::Schliessen => {
                 self.schreibe_protokoll(projekt);
@@ -323,6 +336,41 @@ impl Absteckung {
         self.protokoll.aktualisiere(projekt);
         let p = punktabsteckung(info.as_ref(), &self.abgesteckt, &self.protokoll.bearbeiter, ProtokollZiel::jetzt());
         self.protokoll.schreibe_beim_verlassen(Some(p), "DxfViewer.Absteckprotokoll");
+    }
+
+    /// Laufende Soll-Ist-Abweichung aus der Zielverfolgung und Annäherungston.
+    fn verarbeite_live(&mut self, projekt: &Projekt, geraet: &Geraet, lokal: bool) {
+        self.live = None;
+        let (Some(ziel), Some(st), Some(l)) = (&self.ziel, station(projekt, lokal), geraet.robotik_live()) else {
+            return;
+        };
+        let zh = parse_zahl(&self.zielhoehe).unwrap_or(0.0);
+        let Some(ist) = crate::gui::robotik::ist_punkt(projekt, &st, l, zh) else {
+            return;
+        };
+        let abw = absteck_abweichung((st.r, st.h), (ziel.r, ziel.h), (ist.r, ist.h), ziel.hoehe.zip(ist.ist_3d.then_some(ist.hoehe)));
+        let p = &projekt.rechenparameter.params;
+        let ok = abw.lage_in_toleranz(p.absteck_toleranz_lage_mm);
+        if p.robotik.annaeherung_klick && !self.wartet {
+            crate::gui::robotik::annaeherungston(&mut self.letzter_klick, abw.laengs_m.hypot(abw.quer_m), ok);
+            if ok && !self.in_toleranz_gemeldet {
+                crate::grundlagen::ton::bestaetigung();
+            }
+        }
+        self.in_toleranz_gemeldet = ok;
+        self.live = Some(abw);
+    }
+
+    /// Fährt die Sollrichtung an (Zielverfolgung: danach Prisma suchen und einrasten).
+    fn fahre_an(&mut self, projekt: &Projekt, geraet: &mut Geraet, lokal: bool) {
+        let Some(ziel) = self.ziel.clone() else {
+            return;
+        };
+        let v = anfahr_v(&ziel, projekt, &self.zielhoehe, geraet.live_v, lokal);
+        match geraet.starte_anfahren_mit(ziel.hz_soll, v, true) {
+            Ok(()) => self.anfahren = true,
+            Err(e) => self.melde(e, Stufe::Fehler),
+        }
     }
 
     /// Fernrohrrichtung relativ zum Ziel: (ΔHz [gon], Querablage am Ziel [m]); > 0: Fernrohr zeigt rechts am Ziel vorbei.
@@ -387,8 +435,12 @@ impl DxfViewer {
             return;
         }
         let zh = parse_zahl(&a.zielhoehe).unwrap_or(0.0);
+        let grenzpunkt = crate::gui::robotik::grenzpunkt_warnung(projekt, geraet, &a.code);
         match geraet.starte_messung(zh) {
             Ok(()) => {
+                if let Some(w) = grenzpunkt {
+                    self.dialog = Some(Dialog::Hinweis { titel: "Grenzpunkt".into(), text: w });
+                }
                 a.wartet = true;
                 a.melde("Messung läuft …", Stufe::Info);
                 self.letzte_zielhoehe.clone_from(&a.zielhoehe);
@@ -431,6 +483,15 @@ impl DxfViewer {
                 a.anfahren = false;
                 a.melde(e.text, if e.ok { Stufe::Info } else { Stufe::Fehler });
             }
+        }
+        a.verarbeite_live(projekt, geraet, self.lokales_system);
+        if std::mem::take(&mut a.anfahren_wunsch)
+            && geraet.hat_zielverfolgung()
+            && geraet.ist_verbunden()
+            && !geraet.beschaeftigt()
+            && projekt.rechenparameter.params.robotik.anfahren_automatisch
+        {
+            a.fahre_an(projekt, geraet, self.lokales_system);
         }
         if a.ziel.is_none() {
             self.absteckung = Some(a);
@@ -497,7 +558,8 @@ fn zeichne_inhalt(ui: &mut egui::Ui, a: &mut Absteckung, projekt: &mut Projekt, 
     ui.add_space(4.0);
 
     // Animation
-    let hoehe = (ui.available_height() - UNTEN_HOEHE).max(220.0);
+    let unten = UNTEN_HOEHE + crate::gui::robotik::leiste_hoehe(ui.ctx(), geraet);
+    let hoehe = (ui.available_height() - unten).max(220.0);
     let (_antwort, maler) = ui.allocate_painter(Vec2::new(ui.available_width(), hoehe), Sense::hover());
     zeichne_animation(&maler, a, &ziel, fernrohr, tol_l, &projekt.station.standpunkt_nr);
     ui.add_space(6.0);
@@ -516,25 +578,32 @@ fn zeichne_inhalt(ui: &mut egui::Ui, a: &mut Absteckung, projekt: &mut Projekt, 
         }
     }
 
-    // Korrekturen der letzten Messung
-    if let Some(m) = &a.messung {
+    crate::gui::robotik::leiste(ui, geraet);
+
+    // Korrekturen: laufend (Zielverfolgung) oder aus der letzten Messung
+    if let Some((abw, live)) = a.live.map(|l| (l, true)).or(a.messung.as_ref().map(|m| (m.abw, false))) {
+        if live {
+            ui.label(RichText::new("LIVE (Tracking) – zum Übernehmen messen").strong().color(FARBE_FERNROHR));
+        }
         let zeile = |ui: &mut egui::Ui, titel: &str, text: String, betrag_mm: f64, toleranz: f64| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("{titel:<6}")).monospace().size(KORREKTUR_SCHRIFT));
                 ui.label(RichText::new(text).strong().size(KORREKTUR_SCHRIFT).color(ampel(betrag_mm, toleranz)));
             });
         };
-        zeile(ui, "Längs", korrektur_text(m.abw.laengs_m, "ZURÜCK (zum Gerät)", "VOR (vom Gerät weg)"), m.abw.laengs_m.abs() * 1000.0, tol_l);
-        zeile(ui, "Quer", korrektur_text(m.abw.quer_m, "nach LINKS", "nach RECHTS"), m.abw.quer_m.abs() * 1000.0, tol_l);
-        match m.abw.hoehe_m {
+        zeile(ui, "Längs", korrektur_text(abw.laengs_m, "ZURÜCK (zum Gerät)", "VOR (vom Gerät weg)"), abw.laengs_m.abs() * 1000.0, tol_l);
+        zeile(ui, "Quer", korrektur_text(abw.quer_m, "nach LINKS", "nach RECHTS"), abw.quer_m.abs() * 1000.0, tol_l);
+        match abw.hoehe_m {
             Some(h) => zeile(ui, "Höhe", format!("{} m  {}", f(h.abs(), 3), if h > 0.0 { "zu hoch (Abtrag)" } else { "zu tief (Auftrag)" }), h.abs() * 1000.0, tol_h),
             None => {
                 ui.label(RichText::new("Höhe   –").monospace().size(16.0).color(FARBE_SOLL));
             }
         }
+    }
+    if let Some(m) = &a.messung {
         let ist_h = m.ist.2.map_or_else(|| "–".to_string(), |h| f(h, 3));
         ui.label(
-            RichText::new(format!("Ist: R {}  H {}  Höhe {ist_h}   ({}){}", f(m.ist.0, 3), f(m.ist.1, 3), m.roh.zeitstempel.format("%H:%M:%S"), if m.uebernommen { "  ✓ abgesteckt" } else { "" }))
+            RichText::new(format!("Gemessen: R {}  H {}  Höhe {ist_h}   ({}){}", f(m.ist.0, 3), f(m.ist.1, 3), m.roh.zeitstempel.format("%H:%M:%S"), if m.uebernommen { "  ✓ abgesteckt" } else { "" }))
                 .monospace()
                 .color(FARBE_INFO_TEXT),
         );
@@ -563,11 +632,7 @@ fn zeichne_inhalt(ui: &mut egui::Ui, a: &mut Absteckung, projekt: &mut Projekt, 
             if geraet.protokoll() == GeraeteProtokoll::GeoCom {
                 let text = if a.anfahren { "Fährt …" } else { "Anfahren" };
                 if ui.add_enabled(geraet.ist_verbunden() && !a.anfahren && !geraet.beschaeftigt(), knopf(text, Color32::from_rgb(30, 100, 160))).clicked() {
-                    let v = anfahr_v(&ziel, projekt, &a.zielhoehe, geraet.live_v, lokal);
-                    match geraet.starte_anfahren(ziel.hz_soll, v) {
-                        Ok(()) => a.anfahren = true,
-                        Err(e) => a.melde(e, Stufe::Fehler),
-                    }
+                    a.fahre_an(projekt, geraet, lokal);
                 }
             }
             let abgesteckt_frei = a.messung.as_ref().is_some_and(|m| !m.uebernommen);
@@ -672,7 +737,8 @@ fn zeichne_animation(maler: &egui::Painter, a: &Absteckung, ziel: &Ziel, fernroh
     let tol_m = tol_mm / 1000.0;
 
     // Zoomstufe aus Messabweichung und Fernrohrablage
-    let versatz = a.messung.as_ref().map_or(0.0, |m| m.abw.laengs_m.abs().max(m.abw.quer_m.abs()));
+    let zeige = a.live.or(a.messung.as_ref().map(|m| m.abw));
+    let versatz = zeige.map_or(0.0, |w| w.laengs_m.abs().max(w.quer_m.abs()));
     let ablage = fernrohr.map_or(0.0, |(_, q)| q.abs());
     let stufe = zoom_stufe(versatz.max(ablage), tol_m);
 
@@ -706,9 +772,9 @@ fn zeichne_animation(maler: &egui::Painter, a: &Absteckung, ziel: &Ziel, fernroh
     }
 
     // Ist-Punkt der letzten Messung und Korrekturpfeil (Bewegung zum Ziel)
-    if let Some(m) = &a.messung {
-        let farbe = ampel(m.abw.laengs_m.abs().max(m.abw.quer_m.abs()) * 1000.0, tol_mm);
-        let ist = Pos2::new(cx + versatz_px(m.abw.quer_m, stufe, max_px), y_ziel - versatz_px(m.abw.laengs_m, stufe, max_px));
+    if let Some(w) = zeige {
+        let farbe = ampel(w.laengs_m.abs().max(w.quer_m.abs()) * 1000.0, tol_mm);
+        let ist = Pos2::new(cx + versatz_px(w.quer_m, stufe, max_px), y_ziel - versatz_px(w.laengs_m, stufe, max_px));
         let stift = Stroke::new(3.0, farbe);
         maler.line_segment([ist + Vec2::new(-8.0, -8.0), ist + Vec2::new(8.0, 8.0)], stift);
         maler.line_segment([ist + Vec2::new(-8.0, 8.0), ist + Vec2::new(8.0, -8.0)], stift);

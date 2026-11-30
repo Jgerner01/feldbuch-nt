@@ -366,6 +366,12 @@ impl SchnurgeruestAnsicht {
         });
         ui.separator();
         ui.label(RichText::new(self.achs_text()).monospace());
+        let live = super::gemeinsam::live(ui.ctx()).zip(self.station.as_ref()).map(|(l, st)| l.punkt(st));
+        if let (Some(p), Some((a, b))) = (live, self.achs_kante().filter(|_| self.achse.is_some())) {
+            let d = abstand_aussen(p, a, b);
+            let text = format!("LIVE  Abstand {} m    Abw. {} m", f(d, 3), signiert(d - self.abstand_wert(), 3));
+            ui.label(RichText::new(text).strong().size(18.0).color(Color32::from_rgb(30, 90, 210)));
+        }
         self.zeichne_messung(ui, geraet);
         if !self.info.is_empty() {
             ui.label(&self.info);

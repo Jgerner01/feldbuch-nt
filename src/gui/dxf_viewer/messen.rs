@@ -153,6 +153,7 @@ impl DxfViewer {
         // V wird nur für die getrennte Messung (hier) und den Messdaten-Dialog (schaltet selbst ein) abgefragt
         geraet.live_v_aktiv = self.getrennt_messung.is_some() || self.absteckung.is_some();
         self.ziel_hz = geraet.live_hz;
+        self.prisma_live = geraet.robotik_live().cloned();
         if let Some(text) = geraet.messung_status() {
             self.status = text.to_string();
         }
@@ -196,7 +197,7 @@ impl DxfViewer {
     }
 
     /// „Übernehmen“ der getrennten Messung: Strecke aus der Messung, Hz und V von den aktuellen Gerätewerten.
-    pub(super) fn uebernimm_getrennte_messung(&mut self, projekt: &mut Projekt, geraet: &Geraet) {
+    pub(super) fn uebernimm_getrennte_messung(&mut self, projekt: &mut Projekt, geraet: &mut Geraet) {
         let Some(mut m) = self.getrennt_messung.clone() else {
             return;
         };
@@ -226,7 +227,7 @@ impl DxfViewer {
 
     /// Port von VerarbeiteMiessung des Originals. Standpunkt, Instrumentenhöhe und AufstellungId kommen immer aus
     /// der aktiven Aufstellung; ohne aktive Aufstellung wird nichts gespeichert.
-    fn verarbeite_messung(&mut self, projekt: &mut Projekt, geraet: &Geraet, m: &TachymeterMessung, getrennt: bool) {
+    fn verarbeite_messung(&mut self, projekt: &mut Projekt, geraet: &mut Geraet, m: &TachymeterMessung, getrennt: bool) {
         if !projekt.hat_aktive_aufstellung() {
             self.status = "Kein Standpunkt – bitte zuerst „Neuer Stp“ (oben links). Messung nicht gespeichert.".to_string();
             ton::fehler();
@@ -252,7 +253,11 @@ impl DxfViewer {
             if punkt_nr.is_empty() {
                 punkt_nr = self.neupunkt_zaehler.to_string();
             }
+            let grenzpunkt = crate::gui::robotik::grenzpunkt_warnung(projekt, geraet, &code);
             self.verarbeite_neupunkt(projekt, m, punkt_nr, code, (hz, v, strecke, zielhoehe), getrennt);
+            if let Some(w) = grenzpunkt {
+                self.dialog = Some(Dialog::Hinweis { titel: "Grenzpunkt".into(), text: w });
+            }
         } else {
             // Anschlusspunkte werden über den identischen Punkt im Plan gemessen (Dialog „Messdaten eingeben“)
             messprotokoll::protokolliere(
@@ -394,6 +399,22 @@ impl DxfViewer {
             return Some((0.0, 0.0, 0.0));
         }
         projekt.station.ergebnis.as_ref().filter(|_| projekt.hat_gueltige_station()).map(|e| (e.r, e.h, e.orientierung_gon))
+    }
+
+    /// Laufende Position des verfolgten Prismas im Plan.
+    pub(super) fn zeichne_prisma_live(&self, maler: &egui::Painter, ansicht: &crate::dxf::entity::Ansicht, projekt: &Projekt) {
+        let Some(l) = &self.prisma_live else {
+            return;
+        };
+        let station = if self.lokales_system { Some(Self::lokale_station()) } else { projekt.station.ergebnis.clone().filter(|_| projekt.hat_gueltige_station()) };
+        let zh = parse_zahl(&self.txt_zielhoehe).unwrap_or(0.0);
+        if let Some(p) = station.and_then(|st| crate::gui::robotik::ist_punkt(projekt, &st, l, zh)) {
+            let q = ansicht.zu_bildschirm(p.r, p.h);
+            let farbe = Color32::from_rgb(0, 140, 60);
+            maler.circle_filled(q, 4.0, farbe);
+            maler.circle_stroke(q, 11.0, Stroke::new(2.5, farbe));
+            maler.text(q + Vec2::new(14.0, 0.0), Align2::LEFT_CENTER, "Prisma", FontId::proportional(13.0), farbe);
+        }
     }
 
     /// Zeichnet die Zielrichtung als rot gestrichelte Linie vom Standpunkt aus.

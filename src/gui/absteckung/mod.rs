@@ -43,6 +43,11 @@ impl AbsteckungAnsicht {
                 return;
             }
             ui.add_space(4.0);
+            if geraet.hat_zielverfolgung() {
+                super::robotik::leiste(ui, geraet);
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            gemeinsam::setze_live(ui.ctx(), geraet, &projekt.rechenparameter.params.robotik);
             egui::ScrollArea::both().show(ui, |ui| match modul {
                 Modul::Punkt(m) => m.zeichne(ui, projekt),
                 Modul::Achse(m) => m.zeichne(ui, projekt),

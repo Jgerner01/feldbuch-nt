@@ -99,6 +99,54 @@ impl Default for GnssParameter {
     }
 }
 
+/// Vorgaben der Zielverfolgung (Leica iCON iCR70, Zielverfolgung-Fragen.md).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RobotikParameter {
+    /// ATR-Feinanzielung vor jeder Messung ohne LOCK.
+    pub atr_vor_messung: bool,
+    /// Vor der Messung mit LOCK auf Stillstand des Prismas warten.
+    pub stillstand_warten: bool,
+    pub stillstand_lage_mm: f64,
+    pub stillstand_hoehe_mm: f64,
+    /// Messungen je Punkt (gemittelt).
+    pub anzahl: usize,
+    /// Nach einem Verbindungsabbruch die Zielverfolgung wieder aufnehmen (sonst Ruhezustand).
+    pub weiterverfolgen: bool,
+    pub sprungwarnung: bool,
+    /// Absteckung: nach der Punktwahl selbst auf die Sollrichtung fahren.
+    pub anfahren_automatisch: bool,
+    pub annaeherung_klick: bool,
+    /// Tracking nach dieser Zeit ohne Bewegung und Bedienung anhalten [min], 0 = nie.
+    pub pause_min: usize,
+    /// Codes der Grenzpunkte (durch Leerzeichen, Komma oder Strichpunkt getrennt); leer = keine Warnung.
+    pub grenzpunkt_codes: String,
+}
+
+impl Default for RobotikParameter {
+    fn default() -> Self {
+        Self {
+            atr_vor_messung: true,
+            stillstand_warten: true,
+            stillstand_lage_mm: 3.0,
+            stillstand_hoehe_mm: 5.0,
+            anzahl: 1,
+            weiterverfolgen: true,
+            sprungwarnung: true,
+            anfahren_automatisch: true,
+            annaeherung_klick: true,
+            pause_min: 5,
+            grenzpunkt_codes: String::new(),
+        }
+    }
+}
+
+impl RobotikParameter {
+    pub fn ist_grenzpunkt(&self, code: &str) -> bool {
+        let code = code.trim();
+        !code.is_empty() && self.grenzpunkt_codes.split([' ', ',', ';']).any(|c| !c.is_empty() && c.eq_ignore_ascii_case(code))
+    }
+}
+
 /// Papierbezogene Vorgaben für den geplanten Vektor-PDF-Export des DXF-Viewers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PdfParameter {
@@ -206,6 +254,7 @@ pub struct Rechenparameter {
     /// Flächenprotokoll mit Grafik (Lageplan mit Punktnummern) ergänzen.
     pub flaeche_grafik_im_protokoll: bool,
     pub gnss: GnssParameter,
+    pub robotik: RobotikParameter,
 }
 
 /// Standardfarbe der Flächenberechnung.
@@ -249,6 +298,7 @@ impl Default for Rechenparameter {
             flaeche_farbe: FLAECHE_FARBE_STANDARD,
             flaeche_grafik_im_protokoll: true,
             gnss: GnssParameter::default(),
+            robotik: RobotikParameter::default(),
         }
     }
 }
@@ -391,6 +441,17 @@ impl RechenparameterManager {
             ("GnssLinieAbstand_m", f(p.gnss.linie_abstand_m, 2)),
             ("GnssLinieZeit_s", f(p.gnss.linie_zeit_s, 1)),
             ("GnssVorhersageMaske_Grad", f(p.gnss.vorhersage_maske_grad, 1)),
+            ("RobotikAtrVorMessung", wahr(p.robotik.atr_vor_messung)),
+            ("RobotikStillstandWarten", wahr(p.robotik.stillstand_warten)),
+            ("RobotikStillstandLage_mm", f(p.robotik.stillstand_lage_mm, 1)),
+            ("RobotikStillstandHoehe_mm", f(p.robotik.stillstand_hoehe_mm, 1)),
+            ("RobotikAnzahl", p.robotik.anzahl.to_string()),
+            ("RobotikWeiterverfolgen", wahr(p.robotik.weiterverfolgen)),
+            ("RobotikSprungwarnung", wahr(p.robotik.sprungwarnung)),
+            ("RobotikAnfahrenAutomatisch", wahr(p.robotik.anfahren_automatisch)),
+            ("RobotikAnnaeherungKlick", wahr(p.robotik.annaeherung_klick)),
+            ("RobotikPause_min", p.robotik.pause_min.to_string()),
+            ("RobotikGrenzpunktCodes", p.robotik.grenzpunkt_codes.clone()),
         ];
         datei_speicher::schreibe_text(&self.pfad, &xml_einfach::schreibe(WURZEL, &eintraege))
     }
@@ -470,6 +531,23 @@ fn parse_parameter(doc: &XmlDokument) -> Rechenparameter {
                 vorhersage_maske_grad: zahl("GnssVorhersageMaske_Grad", g.vorhersage_maske_grad),
             }
         },
+        robotik: {
+            let r = RobotikParameter::default();
+            let ganz = |tag: &str, ersatz: usize| doc.text(tag).and_then(|t| t.trim().parse().ok()).unwrap_or(ersatz);
+            RobotikParameter {
+                atr_vor_messung: wahrheit("RobotikAtrVorMessung", r.atr_vor_messung),
+                stillstand_warten: wahrheit("RobotikStillstandWarten", r.stillstand_warten),
+                stillstand_lage_mm: zahl("RobotikStillstandLage_mm", r.stillstand_lage_mm),
+                stillstand_hoehe_mm: zahl("RobotikStillstandHoehe_mm", r.stillstand_hoehe_mm),
+                anzahl: ganz("RobotikAnzahl", r.anzahl).clamp(1, 20),
+                weiterverfolgen: wahrheit("RobotikWeiterverfolgen", r.weiterverfolgen),
+                sprungwarnung: wahrheit("RobotikSprungwarnung", r.sprungwarnung),
+                anfahren_automatisch: wahrheit("RobotikAnfahrenAutomatisch", r.anfahren_automatisch),
+                annaeherung_klick: wahrheit("RobotikAnnaeherungKlick", r.annaeherung_klick),
+                pause_min: ganz("RobotikPause_min", r.pause_min),
+                grenzpunkt_codes: doc.text("RobotikGrenzpunktCodes").unwrap_or_default().trim().to_string(),
+            }
+        },
     }
 }
 
@@ -489,9 +567,12 @@ mod tests {
         m.params.polar_massstab_wert = 1.000123;
         m.params.pdf = PdfParameter { massstab: 500.0, querformat: true, rand_mm: 12.0, linie_min_mm: 0.35, symbol_min_mm: 3.0 };
         m.params.dxf = DxfParameter { massstab: 2500.0, symbol_mm: 2.5, text_mm: 3.0 };
+        m.params.robotik = RobotikParameter { anzahl: 3, pause_min: 0, grenzpunkt_codes: "GP, 101".into(), sprungwarnung: false, ..RobotikParameter::default() };
         m.speichern().unwrap();
 
         let neu = RechenparameterManager::initialisiere(&pfad);
+        assert_eq!(neu.params.robotik, m.params.robotik);
+        assert!(neu.params.robotik.ist_grenzpunkt("gp") && neu.params.robotik.ist_grenzpunkt("101") && !neu.params.robotik.ist_grenzpunkt(""));
         assert_eq!(neu.params.sigma_faktor, 2);
         assert!(!neu.params.freier_massstab);
         assert_eq!(neu.params.polar_massstab_modus, MassstabModus::Vorgegeben);

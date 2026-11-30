@@ -18,6 +18,9 @@ use crate::tachymeter::hilfen::{LiveWinkelSperre, MessungsCache, signal_erfolg, 
 use crate::tachymeter::konfiguration::MessModus;
 use crate::tachymeter::messablauf::{MessErgebnis, Messablauf};
 use crate::tachymeter::modell::{Sprache, TachymeterModell};
+use crate::tachymeter::robotik::dienst::{Auftrag, Dienst, Live, Meldung, Optionen, Status, Zustand};
+use crate::tachymeter::robotik::leitung::{Leitung, Oeffner, SeriellLeitung};
+use crate::tachymeter::robotik::simulation;
 use crate::tachymeter::schalter::Schalter;
 use crate::tachymeter::testmessung::{TestErgebnis, Testmessung};
 
@@ -126,6 +129,19 @@ pub struct Geraet {
     pub letzte_messung: Option<crate::tachymeter::messung::TachymeterMessung>,
     /// Zähler, der bei jeder neu gelesenen Messung steigt.
     pub messung_nr: u64,
+    /// Dienst des iCR70 (nur bei Geräten mit Zielverfolgung; die übrigen benutzen `verbindung`).
+    dienst: Option<Dienst>,
+    /// Momentaufnahme des Dienstes (einmal je Bild).
+    pub robotik: Status,
+    robotik_optionen: Optionen,
+    /// Die laufende Messung des Dienstes ist eine Testmessung.
+    robotik_test: bool,
+    robotik_messung: bool,
+    robotik_anfahren: bool,
+    /// Bericht des ATR/LOCK-Tests, bis die Oberfläche ihn speichert.
+    pub robotik_bericht: Option<String>,
+    /// Aufstellung, für die vor Grenzpunkten mit 360°-Prisma schon gewarnt wurde.
+    pub grenzpunkt_gewarnt: String,
     empfaenger: Receiver<Ereignis>,
 }
 
@@ -176,6 +192,27 @@ impl Geraet {
             letzte_messung: None,
             messung_nr: 0,
             empfaenger,
+            dienst: None,
+            robotik: Status::default(),
+            robotik_optionen: Optionen {
+                vorgabe: Vorgabe::aus_einstellungen(e),
+                atr_vor_messung: true,
+                stillstand_warten: true,
+                stillstand_lage_mm: 3.0,
+                stillstand_hoehe_mm: 5.0,
+                anzahl: 1,
+                weiterverfolgen: true,
+                sprungwarnung: true,
+                pause_nach: std::time::Duration::from_secs(300),
+                winkel_lesen: false,
+                neigung_lesen: false,
+                rohlog: None,
+            },
+            robotik_test: false,
+            robotik_messung: false,
+            robotik_anfahren: false,
+            robotik_bericht: None,
+            grenzpunkt_gewarnt: String::new(),
         };
         g.parser = DatenParser::fuer(g.protokoll());
         g.logge(&format!(
@@ -202,6 +239,9 @@ impl Geraet {
     pub fn starte_modus_umschaltung(&mut self, modus: MessModus) -> Result<(), String> {
         if !self.ist_verbunden() {
             return Err("Nicht verbunden – bitte zuerst verbinden.".to_string());
+        }
+        if self.hat_zielverfolgung() {
+            return self.robotik_auftrag(Auftrag::Modus(modus));
         }
         let neu_reflektorlos = modus != MessModus::Prisma;
         let ziel_typ = i32::from(neu_reflektorlos);
@@ -234,6 +274,9 @@ impl Geraet {
             return Err("Nicht verbunden – bitte zuerst verbinden.".to_string());
         }
         let an = !self.laser_an;
+        if self.hat_zielverfolgung() {
+            return self.robotik_auftrag(Auftrag::Laser(an));
+        }
         let befehle: Vec<(String, i32)> = Befehlsgeber::fuer(self.protokoll())
             .laser_befehl(an)
             .map(|b| {
@@ -258,6 +301,8 @@ impl Geraet {
             || self.messung_ausstehend.is_some()
             || self.anfahren.is_some()
             || self.einrichtung.is_some()
+            || self.robotik_messung
+            || self.dienst.as_ref().is_some_and(Dienst::beschaeftigt)
     }
 
     /// Startet eine Punktmessung (im Viewer). Beginnt nach einer offenen Hz-Abfrage, damit keine Antworten vermischt werden.
@@ -269,6 +314,11 @@ impl Geraet {
             return Err("Es läuft noch ein anderer Vorgang.".to_string());
         }
         self.messung_ergebnis = None;
+        if self.hat_zielverfolgung() {
+            self.robotik_test = false;
+            self.robotik_messung = true;
+            return self.robotik_auftrag_ungeprueft(Auftrag::Messen(zielhoehe));
+        }
         self.plane_einrichtung();
         self.messung_ausstehend = Some(zielhoehe);
         Ok(())
@@ -276,6 +326,11 @@ impl Geraet {
 
     /// Startet das motorische Anfahren der Richtung (Hz, V) in gon.
     pub fn starte_anfahren(&mut self, hz_gon: f64, v_gon: f64) -> Result<(), String> {
+        self.starte_anfahren_mit(hz_gon, v_gon, false)
+    }
+
+    /// Wie `starte_anfahren`; Geräte mit Zielverfolgung suchen danach das Prisma um diese Richtung und rasten ein.
+    pub fn starte_anfahren_mit(&mut self, hz_gon: f64, v_gon: f64, suchen: bool) -> Result<(), String> {
         if !self.ist_verbunden() {
             return Err("Kein Tachymeter verbunden.".to_string());
         }
@@ -283,6 +338,11 @@ impl Geraet {
             return Err("Es läuft noch ein anderer Vorgang.".to_string());
         }
         self.anfahren_ergebnis = None;
+        if self.hat_zielverfolgung() {
+            let suchen = suchen && !self.reflektorlos && self.robotik.hat_lock;
+            self.robotik_anfahren = true;
+            return self.robotik_auftrag_ungeprueft(Auftrag::Anfahren { hz: hz_gon, v: v_gon, suchen });
+        }
         self.live_wartet = false;
         LiveWinkelSperre::anfrage_beendet();
         self.schreibe(format!("— Anfahren: Hz={hz_gon:.4} gon  V={v_gon:.4} gon —"));
@@ -292,6 +352,11 @@ impl Geraet {
 
     /// Bricht das Anfahren in der Oberfläche ab (das Gerät fährt ggf. noch weiter).
     pub fn stoppe_anfahren(&mut self) {
+        if self.robotik_anfahren
+            && let Some(d) = &self.dienst
+        {
+            d.stopp();
+        }
         if self.anfahren.take().is_some() {
             self.schreibe("— Anfahren abgebrochen (Gerät fährt ggf. noch) —".to_string());
         }
@@ -299,6 +364,9 @@ impl Geraet {
 
     /// Statustext des laufenden Anfahrens.
     pub fn anfahren_status(&self) -> Option<&str> {
+        if self.robotik_anfahren {
+            return Some(&self.robotik.meldung);
+        }
         self.anfahren.as_ref().map(Anfahren::status)
     }
 
@@ -309,7 +377,9 @@ impl Geraet {
 
     /// Text zum laufenden Messvorgang für die Statuszeile.
     pub fn messung_status(&self) -> Option<&'static str> {
-        if self.einrichtung.is_some() {
+        if self.robotik_messung {
+            Some("Messung läuft (Zielverfolgung) …")
+        } else if self.einrichtung.is_some() {
             Some("Gerät wird eingestellt (Prisma, Laserpointer) …")
         } else if self.messung_ausstehend.is_some() {
             Some("Messung startet …")
@@ -347,6 +417,10 @@ impl Geraet {
 
     /// Setzt das Modell (mit seiner Standardsprache) und passt den Parser an.
     pub fn setze_modell(&mut self, modell: TachymeterModell) {
+        // Dienst und serielle Verbindung schließen sich aus
+        if modell.hat_zielverfolgung() != self.hat_zielverfolgung() && (self.ist_verbunden() || self.verbindet() || self.dienst.is_some()) {
+            self.trennen();
+        }
         self.modell = modell;
         self.sprache = modell.standard_sprache();
         self.parser = DatenParser::fuer(self.protokoll());
@@ -361,7 +435,11 @@ impl Geraet {
     /// Startet das Verbinden im Hintergrund (höchstens 10 s); das Ergebnis meldet `aktualisiere`.
     pub fn starte_verbinden(&mut self) -> Result<(), String> {
         let einstellung = self.einstellung.clone();
-        self.verbindung.starte_verbinden(&einstellung)?;
+        if self.hat_zielverfolgung() {
+            self.starte_dienst();
+        } else {
+            self.verbindung.starte_verbinden(&einstellung)?;
+        }
         self.schreibe(format!(
             "Verbinde {} ({}  DTR={} RTS={}  Zeilenende={}  Modell={}  Sprache={}) …",
             einstellung.port,
@@ -377,12 +455,19 @@ impl Geraet {
 
     /// Bricht einen laufenden Verbindungsversuch ab.
     pub fn abbrechen_verbinden(&mut self) {
+        self.beende_dienst();
         self.verbindung.abbrechen_verbinden();
         self.schreibe("Verbindungsversuch abgebrochen.".to_string());
     }
 
     /// Trennt die Verbindung (ein eingeschalteter Laserpointer wird vorher ausgeschaltet).
     pub fn trennen(&mut self) {
+        if self.dienst.is_some() {
+            self.beende_dienst();
+            self.laser_an = false;
+            self.schreibe("Verbindung getrennt.".to_string());
+            return;
+        }
         if self.laser_an && self.ist_verbunden() {
             if let Some(b) = Befehlsgeber::fuer(self.protokoll()).laser_befehl(false) {
                 let _ = self.verbindung.senden(&b);
@@ -399,6 +484,13 @@ impl Geraet {
 
     /// Sendet einen Befehl und merkt sich den RPC als Kontext für die Antwort.
     pub fn sende(&mut self, befehl: &str) -> Result<(), String> {
+        if self.hat_zielverfolgung() {
+            if !self.ist_verbunden() {
+                return Err("Kein COM-Port verbunden.".to_string());
+            }
+            self.schreibe(format!(">> {befehl}"));
+            return self.robotik_auftrag_ungeprueft(Auftrag::Roh(befehl.to_string()));
+        }
         let rpc = geocom::rpc_aus_anfrage(befehl);
         if rpc != 0 {
             self.parser.setze_letzten_rpc(rpc);
@@ -418,6 +510,11 @@ impl Geraet {
         }
         self.test_ergebnis = None;
         self.schreibe(format!("— Testmessung ({}) —", self.protokoll_name()));
+        if self.hat_zielverfolgung() {
+            self.robotik_test = true;
+            self.robotik_messung = true;
+            return self.robotik_auftrag_ungeprueft(Auftrag::Messen(0.0));
+        }
         self.test = Some(Testmessung::neu(self.protokoll(), Instant::now()));
         Ok(())
     }
@@ -434,6 +531,10 @@ impl Geraet {
 
     /// Verarbeitet Verbindungsversuch, eingegangene Ereignisse und die Testmessung (einmal je Bild aufrufen).
     pub fn aktualisiere(&mut self) {
+        self.treibe_dienst();
+        if self.hat_zielverfolgung() {
+            return;
+        }
         match self.verbindung.pruefe_verbinden() {
             Some(Ok(())) => {
                 let e = self.einstellung.clone();
@@ -873,14 +974,240 @@ impl Geraet {
 
     /// Ist die Verbindung offen?
     pub fn ist_verbunden(&self) -> bool {
-        self.verbindung.ist_verbunden()
+        if self.hat_zielverfolgung() { self.dienst.is_some() && self.robotik.verbunden } else { self.verbindung.ist_verbunden() }
     }
 
     /// Wird gerade verbunden?
     pub fn verbindet(&self) -> bool {
-        self.verbindung.verbindet()
+        if self.hat_zielverfolgung() { self.dienst.is_some() && !self.robotik.verbunden } else { self.verbindung.verbindet() }
+    }
+
+    // ── Zielverfolgung (iCR70) ───────────────────────────────────────────────
+
+    pub fn hat_zielverfolgung(&self) -> bool {
+        self.modell.hat_zielverfolgung()
+    }
+
+    /// Läuft gerade die Dienstverbindung (auch im Aufbau)?
+    pub fn dienst_laeuft(&self) -> bool {
+        self.dienst.is_some()
+    }
+
+    fn starte_dienst(&mut self) {
+        self.beende_dienst();
+        let e = self.einstellung.clone();
+        let welt = simulation::GeteilteWelt::default();
+        let simuliert = simulation::eingeschaltet();
+        if let Ok(mut w) = welt.lock() {
+            w.bewegt = true;
+        }
+        let oeffner: Oeffner = Box::new(move || {
+            if simuliert {
+                return Ok(Box::new(simulation::SimLeitung::neu(std::sync::Arc::clone(&welt))) as Box<dyn Leitung>);
+            }
+            SeriellLeitung::oeffne(&e).map(|l| Box::new(l) as Box<dyn Leitung>)
+        });
+        let d = Dienst::starte(oeffner, self.robotik_optionen.clone());
+        self.robotik = d.status();
+        self.dienst = Some(d);
+    }
+
+    fn beende_dienst(&mut self) {
+        self.dienst = None;
+        self.robotik = Status::default();
+        self.robotik_abgebrochen("Verbindung getrennt.");
+        self.live_hz = None;
+        self.live_v = None;
+        self.neigung = None;
+    }
+
+    /// Laufende Vorgänge des Dienstes mit Fehler beenden.
+    fn robotik_abgebrochen(&mut self, text: &str) {
+        if std::mem::take(&mut self.robotik_messung) {
+            self.robotik_messfehler(text.to_string());
+        }
+        if std::mem::take(&mut self.robotik_anfahren) {
+            self.anfahren_ergebnis = Some(AnfahrErgebnis { ok: false, text: text.to_string() });
+        }
+    }
+
+    fn robotik_messfehler(&mut self, text: String) {
+        self.schreibe(format!("— Messung fehlgeschlagen: {text} —"));
+        if std::mem::take(&mut self.robotik_test) {
+            self.test_ergebnis = Some(TestErgebnis { ok: false, text });
+        } else {
+            self.messung_ergebnis = Some(MessErgebnis::Fehler(text));
+        }
+    }
+
+    fn robotik_auftrag_ungeprueft(&mut self, a: Auftrag) -> Result<(), String> {
+        match &self.dienst {
+            Some(d) => {
+                d.sende(a);
+                Ok(())
+            }
+            None => Err("Kein Tachymeter verbunden.".to_string()),
+        }
+    }
+
+    /// Auftrag an den Dienst, wenn kein anderer Vorgang läuft.
+    pub fn robotik_auftrag(&mut self, a: Auftrag) -> Result<(), String> {
+        if !self.ist_verbunden() {
+            return Err("Kein Tachymeter verbunden.".to_string());
+        }
+        if self.beschaeftigt() {
+            return Err("Es läuft noch ein anderer Vorgang.".to_string());
+        }
+        self.robotik_auftrag_ungeprueft(a)
+    }
+
+    /// Hält Suche, Fahrt und Verfolgung an.
+    pub fn robotik_stopp(&self) {
+        if let Some(d) = &self.dienst {
+            d.stopp();
+        }
+    }
+
+    pub fn robotik_joystick(&self, hz: f64, v: f64) {
+        if let Some(d) = &self.dienst {
+            d.joystick(hz, v);
+        }
+    }
+
+    pub fn robotik_warnung_gelesen(&mut self) {
+        self.robotik.warnung = None;
+        if let Some(d) = &self.dienst {
+            d.warnung_gelesen();
+        }
+    }
+
+    /// Laufender Messwert der Zielverfolgung, solange er frisch ist.
+    pub fn robotik_live(&self) -> Option<&Live> {
+        self.robotik.live.as_ref().filter(|l| l.zeit.elapsed() < NEIGUNG_VERALTET / 2)
+    }
+
+    /// Übernimmt die Vorgaben der Zielverfolgung aus den Rechenparametern (jedes Bild).
+    pub fn setze_robotik(&mut self, r: &crate::daten::rechenparameter::RobotikParameter, rohlog: Option<std::path::PathBuf>) {
+        let o = &mut self.robotik_optionen;
+        o.vorgabe = self.vorgabe;
+        o.atr_vor_messung = r.atr_vor_messung;
+        o.stillstand_warten = r.stillstand_warten;
+        o.stillstand_lage_mm = r.stillstand_lage_mm;
+        o.stillstand_hoehe_mm = r.stillstand_hoehe_mm;
+        o.anzahl = r.anzahl;
+        o.weiterverfolgen = r.weiterverfolgen;
+        o.sprungwarnung = r.sprungwarnung;
+        o.pause_nach = std::time::Duration::from_secs(r.pause_min as u64 * 60);
+        o.winkel_lesen = self.live_hz_aktiv;
+        o.neigung_lesen = self.live_neigung_aktiv;
+        o.rohlog = rohlog;
+        if let Some(d) = &self.dienst {
+            let neu = self.robotik_optionen.clone();
+            d.aendere_optionen(|x| *x = neu);
+        }
+    }
+
+    /// Holt Zustand und Meldungen des Dienstes (einmal je Bild).
+    fn treibe_dienst(&mut self) {
+        let Some(d) = &self.dienst else {
+            return;
+        };
+        let mut meldungen = Vec::new();
+        while let Some(m) = d.naechste_meldung() {
+            meldungen.push(m);
+        }
+        self.robotik = d.status();
+        self.live_hz = self.robotik.winkel.map(|w| w.0).filter(|_| self.live_hz_aktiv);
+        self.live_v = self.robotik.winkel.map(|w| w.1).filter(|_| self.live_hz_aktiv);
+        self.neigung = self.robotik.neigung;
+        for m in meldungen {
+            self.verarbeite_meldung(m);
+        }
+        if self.dienst.is_some() && self.robotik.zustand == Zustand::Getrennt {
+            self.beende_dienst();
+        }
+    }
+
+    fn verarbeite_meldung(&mut self, m: Meldung) {
+        use crate::daten::messprotokoll::{Eintrag, Ereignis as Art, QUELLE_PROGRAMM, protokolliere_aktiv};
+        match m {
+            Meldung::Verbunden(t) => {
+                self.schreibe(format!("Verbunden: {t}"));
+                protokoll::log("TACHY", &format!("Verbunden: {t}"));
+                protokolliere_aktiv(Eintrag::neu(Art::Geraet).quelle(QUELLE_PROGRAMM).text(format!("Gerät: {t}")));
+            }
+            Meldung::VerbindenFehler(t) => {
+                self.schreibe(format!("Verbinden fehlgeschlagen: {t}"));
+                self.verbinde_fehler = Some(format!("Tachymeter ({}) konnte nicht verbunden werden:\n{t}", self.einstellung.port));
+            }
+            Meldung::Getrennt => {
+                self.laser_an = false;
+                self.robotik_abgebrochen("Verbindung unterbrochen.");
+                crate::grundlagen::ton::fehler();
+            }
+            Meldung::Zeile(z) => self.schreibe(z),
+            Meldung::RohAntwort(rpc, z) => {
+                self.schreibe(format!("<< {z}"));
+                self.parser.setze_letzten_rpc(rpc);
+                if let Some(m) = self.parser.parse_zeile(&z) {
+                    self.schreibe(format!("   {}", m.text()));
+                    self.letzte_messung = Some(m);
+                    self.messung_nr += 1;
+                }
+                self.cache.verarbeite_zeile(&self.parser, &z);
+            }
+            Meldung::Messung(r) => {
+                self.robotik_messung = false;
+                match *r {
+                    Ok(mut m) => {
+                        if simulation::eingeschaltet() {
+                            m.quelle = "SIMULATION".to_string();
+                        }
+                        self.schreibe(format!("— Messung: {} —", m.text()));
+                        if std::mem::take(&mut self.robotik_test) {
+                            self.test_ergebnis = Some(TestErgebnis { ok: true, text: m.text() });
+                        } else {
+                            self.messung_ergebnis = Some(MessErgebnis::Messung(Box::new(m)));
+                        }
+                    }
+                    Err(t) => self.robotik_messfehler(t),
+                }
+            }
+            Meldung::Anfahren(r) => {
+                self.robotik_anfahren = false;
+                let (ok, text) = r.map_or_else(|e| (false, e), |t| (true, t));
+                self.anfahren_ergebnis = Some(AnfahrErgebnis { ok, text });
+            }
+            Meldung::Modus(r) => {
+                let (ok, text) = match r {
+                    Ok(m) => {
+                        self.reflektorlos = m != MessModus::Prisma;
+                        self.bestaetigt = Some(SchalterZiel::Reflektorlos(self.reflektorlos));
+                        self.vorgabe.modus = m;
+                        (true, format!("Ziel {} eingestellt.", m.name()))
+                    }
+                    Err(t) => (false, t),
+                };
+                self.schreibe(format!("— {text} —"));
+                self.schalter_ergebnis = Some(TestErgebnis { ok, text });
+            }
+            Meldung::Laser(r) => {
+                let (ok, text) = match r {
+                    Ok(an) => {
+                        self.laser_an = an;
+                        self.bestaetigt = Some(SchalterZiel::Laser(an));
+                        (true, format!("Laserpointer {}", if an { "eingeschaltet." } else { "ausgeschaltet." }))
+                    }
+                    Err(t) => (false, t),
+                };
+                self.schalter_ergebnis = Some(TestErgebnis { ok, text });
+            }
+            Meldung::ZielVerloren => crate::grundlagen::ton::fehler(),
+            Meldung::Pruefbericht(b) => self.robotik_bericht = Some(b),
+        }
     }
 }
+
 
 #[cfg(test)]
 mod tests {

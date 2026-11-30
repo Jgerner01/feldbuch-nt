@@ -6,7 +6,7 @@ use eframe::egui;
 
 use crate::daten::projekt::Projekt;
 use crate::gui::bildschirmtastatur;
-use crate::daten::rechenparameter::{DXF_GROESSE_BEREICH_MM, DXF_MASSSTAB_BEREICH, GnssParameter};
+use crate::daten::rechenparameter::{DXF_GROESSE_BEREICH_MM, DXF_MASSSTAB_BEREICH, GnssParameter, RobotikParameter};
 use crate::gnss::einpassung::{EinpassMethode, GnssBezug, HoehenEinpassung};
 use crate::rechnen::polar::MassstabModus;
 
@@ -147,6 +147,7 @@ impl RechenparameterAnsicht {
                     zahl(ui, "Toleranz Lage (längs/quer) [mm]", &mut p.absteck_toleranz_lage_mm);
                     zahl(ui, "Toleranz Höhe [mm]", &mut p.absteck_toleranz_hoehe_mm);
                 });
+                robotik_bereich(ui, &mut p.robotik);
                 gnss_bereich(ui, &mut p.gnss);
             }
         });
@@ -242,6 +243,35 @@ fn gnss_bereich(ui: &mut egui::Ui, g: &mut GnssParameter) {
         zahl(ui, "Linienaufnahme: Punktabstand [m]", &mut g.linie_abstand_m);
         zahl(ui, "Linienaufnahme: Zeittakt [s] (0 = aus)", &mut g.linie_zeit_s);
         zahl(ui, "Satellitenvorhersage: Elevationsmaske [°]", &mut g.vorhersage_maske_grad);
+    });
+}
+
+/// Vorgaben der Zielverfolgung.
+fn robotik_bereich(ui: &mut egui::Ui, r: &mut RobotikParameter) {
+    bereich(ui, "Zielverfolgung (Leica iCR70)", egui::Color32::from_rgb(120, 60, 130), |ui| {
+        for (text, wert) in [
+            ("ATR vor jeder Messung ohne LOCK", &mut r.atr_vor_messung),
+            ("Mit LOCK: auf Stillstand warten", &mut r.stillstand_warten),
+            ("Nach Verbindungsabbruch weiterverfolgen", &mut r.weiterverfolgen),
+            ("Warnung bei Zielsprung", &mut r.sprungwarnung),
+            ("Absteckung: selbst anfahren", &mut r.anfahren_automatisch),
+            ("Absteckung: Klickton nach Abstand", &mut r.annaeherung_klick),
+        ] {
+            ui.label(text);
+            ui.checkbox(wert, "");
+            ui.end_row();
+        }
+        zahl(ui, "Stillstand: Streuung Lage [mm]", &mut r.stillstand_lage_mm);
+        zahl(ui, "Stillstand: Streuung Höhe [mm]", &mut r.stillstand_hoehe_mm);
+        ui.label("Messungen je Punkt (Mittel)");
+        ui.add(egui::DragValue::new(&mut r.anzahl).range(1..=20));
+        ui.end_row();
+        ui.label("Tracking anhalten nach [min] (0 = nie)");
+        ui.add(egui::DragValue::new(&mut r.pause_min).range(0..=60));
+        ui.end_row();
+        ui.label("Codes der Grenzpunkte");
+        bildschirmtastatur::text_feld(&ui.add(egui::TextEdit::singleline(&mut r.grenzpunkt_codes).desired_width(150.0)));
+        ui.end_row();
     });
 }
 

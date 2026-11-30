@@ -331,6 +331,8 @@ pub struct DxfViewer {
     zoom_ziel: Option<ZoomZiel>,
     /// Zuletzt gemessene Horizontalrichtung der Zielrichtung [gon].
     ziel_hz: Option<f64>,
+    /// Laufende Messung der Zielverfolgung (Prisma im Plan).
+    prisma_live: Option<crate::tachymeter::robotik::dienst::Live>,
     /// Zuletzt im Dialog „Messdaten eingeben" verwendeter Code und Zielhöhe.
     letzter_code: String,
     letzte_zielhoehe: String,
@@ -412,6 +414,7 @@ impl Default for DxfViewer {
             letzte_ansicht: (0.0, [0.0, 0.0]),
             zoom_ziel: None,
             ziel_hz: None,
+            prisma_live: None,
             letzter_code: String::new(),
             letzte_zielhoehe: messdaten_eingabe::STANDARD_ZIELHOEHE.to_string(),
             digital_modus: false,
@@ -1100,6 +1103,9 @@ impl DxfViewer {
                     ui.add_enabled_ui(frei, |ui| self.zeichne_toolbar(ui, projekt, geraet));
                 }
             });
+        if frei && !self.gnss.aktiv && geraet.hat_zielverfolgung() {
+            egui::Panel::top("dxf_robotik").show(ui, |ui| super::robotik::leiste(ui, geraet));
+        }
         if !frei {
             egui::Panel::top("dxf_auswahl_leiste")
                 .frame(egui::Frame::new().fill(auswahl::LEISTE_FARBE).inner_margin(egui::Margin::symmetric(8, 6)))

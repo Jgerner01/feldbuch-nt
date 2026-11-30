@@ -192,6 +192,44 @@ impl ProtokollZiel {
     }
 }
 
+// ── Zielverfolgung ───────────────────────────────────────────────────────────
+
+/// Laufende Messung für Lageplan, Einweiser und Schnurgerüst (Hz [gon], Horizontalstrecke [m]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LivePrisma {
+    pub hz: f64,
+    pub s: f64,
+    pub klick: bool,
+}
+
+fn live_id() -> egui::Id {
+    egui::Id::new("absteckung_live_prisma")
+}
+
+/// Stellt die laufende Messung für dieses Bild bereit.
+pub fn setze_live(ctx: &egui::Context, geraet: &crate::gui::geraet::Geraet, r: &crate::daten::rechenparameter::RobotikParameter) {
+    let l = geraet.robotik_live().map(|l| LivePrisma { hz: l.hz, s: l.s * (l.v * std::f64::consts::PI / 200.0).sin(), klick: r.annaeherung_klick });
+    ctx.data_mut(|d| d.insert_temp(live_id(), l));
+}
+
+pub fn live(ctx: &egui::Context) -> Option<LivePrisma> {
+    ctx.data(|d| d.get_temp::<Option<LivePrisma>>(live_id())).flatten()
+}
+
+impl LivePrisma {
+    /// Lage im Plan.
+    pub fn punkt(&self, st: &StandpunktInfo) -> (f64, f64) {
+        let t = (st.orientierung_gon + self.hz) * std::f64::consts::PI / 200.0;
+        (st.r + self.s * t.sin(), st.h + self.s * t.cos())
+    }
+}
+
+/// Laufende Abweichung zum Ziel aus Sicht des Instruments: (längs, quer) [m]; längs > 0 = zurück, quer > 0 = nach links.
+fn live_abweichung(soll: (f64, f64), l: &LivePrisma) -> (f64, f64) {
+    let d = (l.hz - soll.0) * std::f64::consts::PI / 200.0;
+    (l.s * d.cos() - soll.1, l.s * d.sin())
+}
+
 // ── Lageplan ─────────────────────────────────────────────────────────────────
 
 /// Alles, was der Lageplan zeigt.
@@ -421,6 +459,14 @@ pub fn zeichne_lageplan(ui: &mut egui::Ui, plan: &PlanDaten, groesse: Vec2) -> O
             maler.line_segment([pos - Vec2::new(10.0, 0.0), pos + Vec2::new(10.0, 0.0)], Stroke::new(1.5, FARBE_GEMESSEN));
             maler.line_segment([pos - Vec2::new(0.0, 10.0), pos + Vec2::new(0.0, 10.0)], Stroke::new(1.5, FARBE_GEMESSEN));
         }
+        // Verfolgtes Prisma
+        if let (Some(s), Some(l)) = (plan.station, live(ui.ctx())) {
+            let (r, h) = l.punkt(s);
+            let pos = bild(r, h);
+            maler.circle_filled(pos, 4.0, FARBE_ERLEDIGT);
+            maler.circle_stroke(pos, 10.0, Stroke::new(2.0, FARBE_ERLEDIGT));
+            maler.text(pos + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, "Prisma", FontId::proportional(12.0), FARBE_ERLEDIGT);
+        }
         // Standpunkt
         if let Some(s) = plan.station {
             let pos = bild(s.r, s.h);
@@ -491,11 +537,12 @@ pub struct Einweiser {
     s_ist: String,
     toleranz: String,
     abweichung: Option<(f64, f64)>,
+    letzter_klick: Option<std::time::Instant>,
 }
 
 impl Default for Einweiser {
     fn default() -> Self {
-        Self { punkt_nr: None, ziel: None, hz_ist: String::new(), s_ist: String::new(), toleranz: TOLERANZ_STANDARD.to_string(), abweichung: None }
+        Self { punkt_nr: None, ziel: None, hz_ist: String::new(), s_ist: String::new(), toleranz: TOLERANZ_STANDARD.to_string(), abweichung: None, letzter_klick: None }
     }
 }
 
@@ -540,6 +587,22 @@ impl Einweiser {
                 ui.label("Hz soll: –");
                 ui.label("s soll: –");
             }
+        }
+        if let (Some(soll), Some(l)) = (self.ziel, live(ui.ctx())) {
+            let (laengs, quer) = live_abweichung(soll, &l);
+            let ok = laengs.hypot(quer) * 1000.0 <= self.toleranz_mm();
+            if l.klick {
+                crate::gui::robotik::annaeherungston(&mut self.letzter_klick, laengs.hypot(quer), ok);
+            }
+            let farbe = if ok { FARBE_ERLEDIGT } else { Color32::from_rgb(200, 90, 0) };
+            let text = format!(
+                "LIVE  {} m {}    {} m {}",
+                f(laengs.abs(), 3),
+                if laengs > 0.0 { "ZURÜCK" } else { "VOR" },
+                f(quer.abs(), 3),
+                if quer > 0.0 { "nach LINKS" } else { "nach RECHTS" }
+            );
+            ui.label(egui::RichText::new(text).strong().size(18.0).color(farbe));
         }
         self.zeichne_scheibe(ui);
         egui::Grid::new("einweiser_eingabe").num_columns(2).show(ui, |ui| {
@@ -624,6 +687,16 @@ impl Einweiser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_abweichung_aus_sicht_des_instruments() {
+        // 1 m zu weit und 0,1 gon rechts am Ziel vorbei
+        let (l, q) = live_abweichung((100.0, 20.0), &LivePrisma { hz: 100.1, s: 21.0, klick: false });
+        assert!((l - 1.0).abs() < 1e-3 && (q - 0.033).abs() < 1e-3);
+        // Über den Nullpunkt hinweg
+        let (_, q) = live_abweichung((399.95, 20.0), &LivePrisma { hz: 0.05, s: 20.0, klick: false });
+        assert!((q - 0.0314).abs() < 1e-3);
+    }
 
     #[test]
     fn grundansicht_aendert_nichts() {

@@ -15,6 +15,8 @@ pub enum TachymeterModell {
     /// Leica TPS1200 über GeoCOM mit 9600 Baud (sicherer Rückfall).
     LeicaGeoComStandard,
     LeicaTs11,
+    /// Leica iCON iCR70 mit Zielverfolgung (GeoCOM, eigener Dienst in `robotik`).
+    LeicaIcr70,
     TrimbleS3,
     TopconGts,
     /// GNSS-Empfänger u-blox ZED-F9P mit SAPOS HEPS; Anbindung über das GNSS-Modul, nicht über die Tachymeter-Schnittstelle.
@@ -23,12 +25,13 @@ pub enum TachymeterModell {
 }
 
 /// Alle Modelle in der Reihenfolge der Auswahlliste.
-pub const ALLE_MODELLE: [TachymeterModell; 9] = [
+pub const ALLE_MODELLE: [TachymeterModell; 10] = [
     TachymeterModell::LeicaTs06,
     TachymeterModell::LeicaTps300,
     TachymeterModell::LeicaGeoCom,
     TachymeterModell::LeicaGeoComStandard,
     TachymeterModell::LeicaTs11,
+    TachymeterModell::LeicaIcr70,
     TachymeterModell::TrimbleS3,
     TachymeterModell::TopconGts,
     TachymeterModell::GnssSapos,
@@ -82,6 +85,7 @@ impl TachymeterModell {
             Self::LeicaGeoCom => "LeicaGeoCOM",
             Self::LeicaGeoComStandard => "LeicaGeoCOMStandard",
             Self::LeicaTs11 => "LeicaTS11",
+            Self::LeicaIcr70 => "LeicaICR70",
             Self::TrimbleS3 => "TrimbleS3",
             Self::TopconGts => "TopconGTS",
             Self::GnssSapos => "GnssSapos",
@@ -102,6 +106,11 @@ impl TachymeterModell {
         self == Self::GnssSapos
     }
 
+    /// Wird das Gerät über den Dienst mit Zielverfolgung bedient?
+    pub fn hat_zielverfolgung(self) -> bool {
+        self == Self::LeicaIcr70
+    }
+
     /// Kann bei diesem Modell zwischen GeoCOM und GSI Online gewählt werden?
     pub fn sprache_waehlbar(self) -> bool {
         matches!(
@@ -118,7 +127,7 @@ impl TachymeterModell {
     /// Voreinstellung für die serielle Schnittstelle.
     pub fn preset(self) -> SeriellPreset {
         let baud = match self {
-            Self::LeicaGeoCom => BAUD_GEOCOM_SCHNELL,
+            Self::LeicaGeoCom | Self::LeicaIcr70 => BAUD_GEOCOM_SCHNELL,
             Self::GnssSapos => BAUD_GNSS,
             _ => BAUD_STANDARD,
         };
@@ -133,6 +142,7 @@ impl TachymeterModell {
             Self::LeicaGeoCom => "Leica GeoCOM (TPS1200)  –  38400 Baud",
             Self::LeicaGeoComStandard => "Leica GeoCOM Standard (TPS1200)  –  9600 Baud",
             Self::LeicaTs11 => "Leica TS11",
+            Self::LeicaIcr70 => "Leica iCON iCR70  (GeoCOM, Zielverfolgung)",
             Self::TrimbleS3 => "Trimble S3",
             Self::TopconGts => "Topcon GTS/GPT",
             Self::GnssSapos => "GNSS – SAPOS  (u-blox ZED-F9P)",

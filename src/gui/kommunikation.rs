@@ -64,6 +64,7 @@ pub struct KommunikationAnsicht {
     war_verbindet: bool,
     libelle: super::libelle::Libelle,
     gnss_wunsch: Option<GnssWunsch>,
+    wiedergabe: Option<super::robotik::Wiedergabe>,
 }
 
 impl KommunikationAnsicht {
@@ -130,6 +131,9 @@ impl KommunikationAnsicht {
                 ui.set_width(gesamt * SPALTE_LINKS);
                 self.gruppe_geraetetyp(ui, geraet);
                 self.gruppe_schnittstelle(ui, geraet);
+                if geraet.hat_zielverfolgung() {
+                    super::robotik::gruppe(ui, projekt, geraet, &mut self.wiedergabe, &mut self.meldung);
+                }
                 self.gruppe_koppeln(ui);
             });
             ui.vertical(|ui| {
@@ -140,6 +144,9 @@ impl KommunikationAnsicht {
             });
         });
 
+        if self.wiedergabe.as_mut().is_some_and(|w| !w.zeige(ui.ctx())) {
+            self.wiedergabe = None;
+        }
         ui.add_space(8.0);
         if !self.meldung.is_empty() {
             let farbe = if self.fehler { Color32::RED } else { ui.visuals().text_color() };
@@ -640,7 +647,8 @@ impl KommunikationAnsicht {
             self.meldung.clear();
             return;
         }
-        if !geraet.einstellung.port.to_uppercase().starts_with("COM") || geraet.einstellung.port.len() <= 3 {
+        let simuliert = geraet.hat_zielverfolgung() && crate::tachymeter::robotik::simulation::eingeschaltet();
+        if !simuliert && (!geraet.einstellung.port.to_uppercase().starts_with("COM") || geraet.einstellung.port.len() <= 3) {
             self.meldung = "Bitte einen gültigen COM-Port auswählen.".to_string();
             self.fehler = true;
             return;
