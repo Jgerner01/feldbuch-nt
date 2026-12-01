@@ -212,12 +212,14 @@ fn parse_vollmessung(mut m: TachymeterMessung, d: &[&str]) -> TachymeterMessung 
     m
 }
 
-/// TMC_GetFullMeas: Hz, V, AngAccH, AngAccV, Schrägstrecke, …
+/// TMC_GetFullMeas: Hz, V, Winkelgenauigkeit, Quer-, Längsneigung, Neigungsgenauigkeit, Schrägstrecke, Zeit.
 fn parse_vollmessung_erweitert(mut m: TachymeterMessung, d: &[&str]) -> TachymeterMessung {
     m.typ = MessungsTyp::Vollmessung;
     m.hz_gon = zahl(d, 0).map(rad_nach_gon);
     m.v_gon = zahl(d, 1).map(rad_nach_gon);
-    m.schraegstrecke_m = zahl(d, 4);
+    m.kreuz_neigung_rad = zahl(d, 3);
+    m.laengs_neigung_rad = zahl(d, 4);
+    m.schraegstrecke_m = zahl(d, 6);
     m.winkel_genauigkeit_cc = zahl(d, 2).map(|a| a * RAD2CC);
     berechne_abgeleitete_masse(&mut m);
     m
@@ -359,12 +361,20 @@ fn baudrate_aus_code(code: i32) -> i32 {
 /// Klartext zu einem GeoCOM-Returncode (leer, wenn unbekannt).
 pub fn return_code_text(rc: i32) -> &'static str {
     match rc {
-        2 => "GRC_UNDEFINED",
-        3 => "GRC_IVPARAM – Ungültiger Parameter",
-        5 => "GRC_NOTOK – Gerät nicht bereit",
-        13 => "GRC_IVRESULT – Ungültiges Ergebnis",
-        25 => "GRC_ABORT – Messung abgebrochen",
-        27 => "GRC_IVRESULT – Ungültige Parameter (z. B. PosTol=0 nicht erlaubt; explizite Toleranzwerte senden)",
+        1 => "GRC_UNDEFINED – Unbekannter Fehler",
+        2 => "GRC_IVPARAM – Ungültiger Parameter",
+        3 => "GRC_IVRESULT – Ungültiges Ergebnis",
+        4 => "GRC_FATAL – Schwerer Fehler",
+        5 => "GRC_NOT_IMPL – Funktion nicht vorhanden",
+        6 => "GRC_TIME_OUT – Zeitüberschreitung im Gerät",
+        8 => "GRC_ABORT – Abgebrochen",
+        13 => "GRC_SYSBUSY – Gerät beschäftigt",
+        16 => "GRC_LOW_POWER – Akku zu schwach",
+        18 => "GRC_BATT_EMPTY – Akku leer",
+        22 => "GRC_INSTRUMENT_TILT – Instrument zu stark geneigt",
+        25 => "GRC_SLEEP_MODE – Gerät im Schlafmodus",
+        26 => "GRC_NOTOK – Befehl nicht erfolgreich ausgeführt",
+        27 => "GRC_NA – Funktion nicht verfügbar (am Gerät nicht freigeschaltet?)",
         30 => "GRC_NOMEAS – Keine Messung vorhanden",
         35 => "GRC_NOTACCEPTED – Befehl abgelehnt (Funktion nicht verfügbar?)",
         1280 => "GRC_TMC_NO_MEASUREMENT – Keine Messung gestartet",
@@ -373,15 +383,18 @@ pub fn return_code_text(rc: i32) -> &'static str {
         1283 => "GRC_TMC_NO_FULL_CORRECTION – Ergebnis nicht vollständig korrigiert (Kompensator/PPM prüfen!)",
         1284 => "GRC_TMC_ACCURACY_GUARANTEE – Genauigkeit nicht garantiert, Daten vorhanden",
         1285 => "GRC_TMC_ANGLE_OK – Nur Winkel gültig, keine Distanz",
-        1286 => "GRC_TMC_SIGNAL_ERROR – Kein Reflexionssignal empfangen",
+        1294 => "GRC_TMC_SIGNAL_ERROR – Kein Reflexionssignal empfangen",
         1288 => "GRC_TMC_ANGLE_NO_FULL_CORRECTION – Winkel vorhanden, nicht vollständig korrigiert",
         1291 => "GRC_TMC_DIST_PPM – Falsche EDM/PPM-Einstellungen, keine Distanz",
         1292 => "GRC_TMC_DIST_ERROR – Distanzfehler (kein Reflex / falscher Modus?)",
         1293 => "GRC_TMC_BUSY – Messmodul beschäftigt (TMC_DoMeasure läuft noch)",
         508 => "GRC_TMC_NO_FULL_CORRECTION – Keine vollständige Korrektion",
-        1792 => "GRC_EDM_BUSYMODE – EDM in parallelem Messmodus",
-        1793 => "GRC_EDM_NO_VALID_MEAS – Keine gültige Messung (Reflektormodus/Ziel prüfen)",
-        1800 => "GRC_EDM_DEV_NOT_INSTALLED – Reflektorlos-Option nicht installiert",
+        778 => "GRC_EDM_DEV_NOT_INSTALLED – EDM-Zusatz (z. B. Laserpointer) nicht installiert",
+        1792 => "GRC_MOT_UNREADY – Motor nicht bereit",
+        1793 => "GRC_MOT_BUSY – Motor beschäftigt",
+        1794 => "GRC_MOT_NOT_OCONST – Motor nicht im Geschwindigkeitsmodus",
+        1795 => "GRC_MOT_NOT_CONFIG – Motor im falschen Modus oder beschäftigt",
+        1799 => "GRC_MOT_NOT_LOCK – Motor nicht im Verfolgungsmodus",
         3079 => "GRC_BAP_CHANGE_ALL_TO_DIST – Alle EDM-Parameter auf Reflektor/IR umgestellt",
         3080 => "GRC_BAP_CHANGE_ALL_TO_EGL – EDM-Parameter automatisch angepasst",
         3081 => "GRC_BAP_CHANGE_ALL_TO_RL – Alle EDM-Parameter auf Reflektorlos/RL umgestellt",
@@ -412,6 +425,15 @@ mod tests {
         assert!((m.horizontalstrecke_m.unwrap() - 25.1234).abs() < 1e-9);
         assert!(m.hoehenunterschied_m.unwrap().abs() < 1e-4);
         assert!(m.ist_vollmessung());
+    }
+
+    /// Antwort eines iCR70 (Firmware 2.0.292).
+    #[test]
+    fn strecke_in_get_full_meas() {
+        let z = "%R1P,0,2:0,1.437410174320458,1.313724572948119,0.000023561944902,-0.000223668117982,0.000003499580519,0.000007853981634,2.782100015456946,4735402";
+        let m = parse_antwort(z, RPC_TMC_GET_FULL_MEAS).unwrap();
+        assert_eq!(m.schraegstrecke_m, Some(2.782100015456946));
+        assert_eq!(m.kreuz_neigung_rad, Some(-0.000223668117982));
     }
 
     #[test]

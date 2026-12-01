@@ -38,6 +38,12 @@ pub struct Welt {
     pub bewegt: bool,
     /// Befehle, die keine Antwort liefern (Tests).
     pub stumm: Vec<i32>,
+    /// Befehle, die das Gerät mit diesem Returncode ablehnt (Tests).
+    pub abgelehnt: Vec<(i32, i32)>,
+    /// Laufzeit je Befehl und verkehrte Drehrichtung (Tests).
+    pub verzoegerung: Duration,
+    pub verkehrt: bool,
+    motor_modus: i32,
     /// Alle empfangenen Befehle (nur Tests).
     pub protokoll: Vec<String>,
     /// Wird genau einmal vor der nächsten Antwort gesendet (verspätete Antwort, Tests).
@@ -65,6 +71,10 @@ impl Default for Welt {
             unterbrochen: false,
             bewegt: false,
             stumm: Vec::new(),
+            abgelehnt: Vec::new(),
+            verzoegerung: Duration::ZERO,
+            verkehrt: false,
+            motor_modus: 0,
             protokoll: Vec::new(),
             stoerzeile: None,
             start: jetzt,
@@ -114,7 +124,25 @@ impl Welt {
         let w = |i: usize| z.get(i).copied().unwrap_or(0.0);
         let ok = || (0, String::new());
         let im_feld = self.im_fenster(self.atr_feld, self.atr_feld);
+        if let Some(a) = self.abgelehnt.iter().find(|a| a.0 == nr) {
+            return (a.1, String::new());
+        }
         match nr {
+            rpc::MOT_START => {
+                self.motor_modus = w(0) as i32;
+                ok()
+            }
+            rpc::MOT_VELOCITY if self.motor_modus != 1 => (1794, String::new()),
+            rpc::SET_PRISM_TYPE => {
+                self.prismenkonstante = match w(0) as i32 {
+                    1 => 0.0175,
+                    2 => 0.0344,
+                    3 => 0.0231,
+                    _ => 0.0,
+                };
+                ok()
+            }
+            rpc::GET_PRISM_TYPE => (0, "0".into()),
             rpc::SW_VERSION => (0, "8,20,0".into()),
             rpc::INSTRUMENT_NO => (0, "999999".into()),
             rpc::INSTRUMENT_NAME => (0, "\"SIMULATION iCR70\"".into()),
@@ -150,11 +178,13 @@ impl Welt {
                 ok()
             }
             rpc::MOT_VELOCITY => {
-                self.drehung = [w(0), w(1)];
+                let k = if self.verkehrt { -1.0 } else { 1.0 };
+                self.drehung = [k * w(0), k * w(1)];
                 ok()
             }
             rpc::MOT_STOP => {
                 self.drehung = [0.0; 2];
+                self.motor_modus = 0;
                 ok()
             }
             2003 => (0, format!("{},{},0.0001,1,0.00002,-0.00003,0.0001,1,0", self.hz, self.v)),
@@ -197,6 +227,8 @@ impl SimLeitung {
 
 impl Leitung for SimLeitung {
     fn senden(&mut self, zeile: &str) -> Result<(), String> {
+        let pause = self.welt.lock().map_or(Duration::ZERO, |w| w.verzoegerung);
+        std::thread::sleep(pause);
         let mut w = self.welt.lock().map_err(|_| "Simulation gesperrt")?;
         if w.unterbrochen {
             return Err("Simulation: Verbindung unterbrochen".into());

@@ -43,6 +43,20 @@ const FENSTER: &str = "0.3,0.2,0";
 const FEINSUCHE: &str = "0.05,0.05,0";
 /// Joystick: ohne neuen Wert hält das Instrument nach dieser Zeit an.
 const JOYSTICK_GUELTIG: Duration = Duration::from_millis(400);
+/// Anfahren über die Motorgeschwindigkeit (Ersatz für 9027): größte und kleinste Geschwindigkeit [rad/s], Verstärkung
+/// [1/s] (klein wegen der Funklaufzeit), Zielgenauigkeit [rad] (rund 1,3 cgon), Zeitlimit.
+const FAHRT_MAX: f64 = 0.3;
+const FAHRT_MIN: f64 = 0.0006;
+const FAHRT_VERSTAERKUNG: f64 = 1.2;
+const FAHRT_GENAU: f64 = 0.0002;
+const FAHRT_ZEIT: Duration = Duration::from_secs(60);
+/// Vergrößert sich der Abstand zum Ziel um diesen Betrag [rad], dreht das Instrument falsch und wird angehalten.
+const FAHRT_FALSCH: f64 = 0.1;
+/// Abstand zu Zenit und Nadir, in den nicht gefahren wird [rad].
+const FAHRT_STEIL: f64 = 0.2;
+/// Zulässige Abweichung der Prismenkonstante am Gerät [mm].
+const PRISMA_TOLERANZ_MM: f64 = 0.05;
+const LOCK_FEHLT: &str = "Das Gerät stellt ATR/LOCK über GeoCOM nicht zur Verfügung (GRC 27). Vermutlich fehlt die GeoCOM-Robotik-Freischaltung; Lizenzen am Instrument bzw. beim Leica-Händler prüfen.";
 /// Bewegung, ab der das Prisma nicht als untätig gilt [m].
 const BEWEGUNG_M: f64 = 0.3;
 /// Sprungwarnung: Grundbetrag [m] und größte Gehgeschwindigkeit [m/s].
@@ -115,6 +129,8 @@ pub struct Status {
     pub akku: Option<i32>,
     pub geraet: String,
     pub hat_lock: bool,
+    /// Das Gerät hat ATR/LOCK als nicht verfügbar gemeldet (GRC 27).
+    pub lock_gesperrt: bool,
     /// Zielverfolgung ist eingeschaltet (auch während einer Suche).
     pub verfolgt: bool,
     pub neu_verbinden: bool,
@@ -151,6 +167,8 @@ pub enum Auftrag {
     Fortsetzen,
     Roh(String),
     Pruefung,
+    /// Beobachtet, was die LOCK-Taste am Instrument bewirkt (mit Angabe, ob iCON läuft).
+    TastenTest { icon_laeuft: bool },
 }
 
 /// Meldungen an die Oberfläche.
@@ -297,6 +315,8 @@ struct Werk {
     /// Der letzte Neustart des Trackings ist gescheitert und wird im nächsten Takt wiederholt.
     tracking_neu: bool,
     joystick: Option<(f64, f64)>,
+    /// Motorregler ist eingeschaltet (nach einem Verbindungsabbruch zuerst anhalten).
+    motor_an: bool,
     stillstand: Stillstand,
     letzte: Option<Live>,
     verloren_seit: Option<Instant>,
@@ -323,6 +343,7 @@ impl Werk {
             tracking: false,
             tracking_neu: false,
             joystick: None,
+            motor_an: false,
             stillstand: Stillstand::default(),
             letzte: None,
             verloren_seit: None,
@@ -378,6 +399,7 @@ impl Werk {
         let tr = if self.echo { self.tr_id } else { 0 };
         let z = geocom::anfrage(nr, tr, p);
         self.roh('>', &z);
+        self.motor_an |= nr == rpc::MOT_START;
         let l = self.leitung.as_mut().ok_or_else(|| Fehler::Leitung("nicht verbunden".into()))?;
         l.senden(&z).map_err(Fehler::Leitung)?;
         Ok(tr)
@@ -408,6 +430,7 @@ impl Werk {
                 && (!self.echo || a.tr_id == tr)
             {
                 if !gestoppt {
+                    self.motor_an &= !(nr == rpc::MOT_STOP && a.rc == 0);
                     return Ok((a, z));
                 }
                 // Antwort des Stopp-Befehls abholen, damit sie nicht dem nächsten Befehl zugeordnet wird
@@ -428,7 +451,8 @@ impl Werk {
 
     fn ruf_mit(&mut self, nr: i32, p: &str, dauer: Duration) -> Erg<Antwort> {
         let (a, _) = self.ruf_roh(nr, p, dauer)?;
-        if a.rc == 0 || geocom::ist_informativ(a.rc) { Ok(a) } else { Err(Fehler::Rc(a.rc)) }
+        // 3079–3081 sind am iCR70 Kommunikationsfehler (z. B. unbekannter Befehl)
+        if a.rc == 0 || (geocom::ist_informativ(a.rc) && !(3079..=3081).contains(&a.rc)) { Ok(a) } else { Err(Fehler::Rc(a.rc)) }
     }
 
     fn ruf(&mut self, nr: i32, p: &str) -> Erg<Antwort> {
@@ -531,7 +555,7 @@ impl Werk {
     fn hinterlasse_ruhe(&mut self) {
         self.abschluss = true;
         let kurz = Duration::from_millis(500);
-        if self.joystick.is_some() {
+        if self.joystick.is_some() || self.motor_an {
             let _ = self.ruf_mit(rpc::MOT_STOP, rpc::MOT_NORMAL, kurz);
         }
         if self.tracking {
@@ -561,8 +585,30 @@ impl Werk {
         let nummer = text(self.versuch(rpc::INSTRUMENT_NO, "")?, " ");
         let fw = text(self.versuch(rpc::SW_VERSION, "")?, ".");
         // Fähigkeiten nicht nach Modell, sondern nach Antwort des Geräts
-        let lock = self.versuch(rpc::GET_LOCK, "")?.is_some() && self.versuch(rpc::GET_LOCK_STATUS, "")?.is_some();
-        self.status(|s| s.hat_lock = lock);
+        // Nach einem Verbindungsabbruch während Joystick oder Fahrt dreht sich das Instrument womöglich noch
+        if self.motor_an {
+            self.versuch(rpc::MOT_STOP, rpc::MOT_NORMAL)?;
+        }
+        let mut lock = true;
+        let mut gesperrt = false;
+        for nr in [rpc::GET_LOCK, rpc::GET_LOCK_STATUS] {
+            match self.ruf(nr, "") {
+                Ok(_) => {}
+                Err(Fehler::Rc(rc)) => {
+                    lock = false;
+                    gesperrt |= rc == rpc::RC_NICHT_VERFUEGBAR;
+                }
+                Err(Fehler::Zeit(_)) => lock = false,
+                Err(e) => return Err(e),
+            }
+        }
+        self.status(|s| {
+            s.hat_lock = lock;
+            s.lock_gesperrt = gesperrt;
+        });
+        if gesperrt {
+            self.hinweis(LOCK_FEHLT);
+        }
         self.naechste = [Instant::now(); 6];
         Ok(format!("{name}, Seriennummer {nummer}, Firmware {fw}{}", if lock { "" } else { ", ohne LOCK" }))
     }
@@ -706,7 +752,8 @@ impl Werk {
 
     fn prisma_noetig(&self) -> Erg<()> {
         if !sperre(&self.g.status).hat_lock {
-            return Err(Fehler::Text("Das Gerät meldet keine Zielverfolgung (LOCK).".into()));
+            let gesperrt = sperre(&self.g.status).lock_gesperrt;
+            return Err(Fehler::Text(if gesperrt { LOCK_FEHLT } else { "Das Gerät meldet keine Zielverfolgung (LOCK)." }.into()));
         }
         if self.opt().vorgabe.modus != MessModus::Prisma {
             return Err(Fehler::Text("Zielverfolgung ist nur im Modus Prisma möglich.".into()));
@@ -1002,6 +1049,7 @@ impl Werk {
                 self.angewandt = None;
             }
             Auftrag::Pruefung => self.pruefe_geraet()?,
+            Auftrag::TastenTest { icon_laeuft } => self.pruefe_taste(*icon_laeuft)?,
         }
         Ok(())
     }
@@ -1025,7 +1073,7 @@ impl Werk {
         }
         self.setze_modus(v.modus)?;
         if v.modus == MessModus::Prisma {
-            self.ruf(geocom::RPC_TMC_SET_PRISM_CORR, &format!("{:.4}", v.prismenkonstante_mm / 1000.0))?;
+            self.setze_prismenkonstante(v.prismenkonstante_mm)?;
         }
         if self.versuch(geocom::RPC_EDM_LASERPOINTER, if v.laser_an { "1" } else { "0" })?.is_some() {
             self.laser_an = v.laser_an;
@@ -1040,10 +1088,97 @@ impl Werk {
         Ok(())
     }
 
+    fn prismenkonstante_stimmt(&mut self, soll_mm: f64) -> Erg<bool> {
+        let a = self.versuch(geocom::RPC_TMC_GET_PRISM_CORR, "")?;
+        let ist = a.and_then(|a| a.daten.first()?.trim().parse::<f64>().ok());
+        Ok(ist.is_some_and(|m| (m * 1000.0 - soll_mm).abs() <= PRISMA_TOLERANZ_MM))
+    }
+
+    /// Das iCR70 lehnt TMC_SetPrismCorr ab: nur bei Abweichung setzen, sonst über den Prismentyp, und stets zurücklesen.
+    fn setze_prismenkonstante(&mut self, soll_mm: f64) -> Erg<()> {
+        if self.prismenkonstante_stimmt(soll_mm)? {
+            return Ok(());
+        }
+        if self.versuch(geocom::RPC_TMC_SET_PRISM_CORR, &format!("{:.4}", soll_mm / 1000.0))?.is_some() && self.prismenkonstante_stimmt(soll_mm)? {
+            return Ok(());
+        }
+        if let Some(typ) = rpc::prismentyp(soll_mm)
+            && self.versuch(rpc::SET_PRISM_TYPE, &typ.to_string())?.is_some()
+            && self.prismenkonstante_stimmt(soll_mm)?
+        {
+            return Ok(());
+        }
+        Err(Fehler::Text(format!("Prismenkonstante {soll_mm:.1} mm lässt sich am Gerät nicht einstellen – Prisma am Instrument und im Programm vergleichen.")))
+    }
+
     fn fahre(&mut self, hz_gon: f64, v_gon: f64) -> Erg<()> {
         self.zustand(Zustand::Faehrt);
-        self.ruf(rpc::POSITION, &position(hz_gon, v_gon))?;
+        match self.ruf(rpc::POSITION, &position(hz_gon, v_gon)) {
+            Err(Fehler::Rc(rpc::RC_NICHT_VERFUEGBAR)) => self.fahre_mit_motor(hz_gon * GON_ZU_RAD, v_gon * GON_ZU_RAD),
+            e => e.map(|_| ()),
+        }
+    }
+
+    /// Anfahren ohne AUT_MakePositioning: drehen, Winkel lesen, abbremsen. Der Motor wird in jedem Fall angehalten.
+    fn fahre_mit_motor(&mut self, hz: f64, v: f64) -> Erg<()> {
+        if !(FAHRT_STEIL..=std::f64::consts::PI - FAHRT_STEIL).contains(&v) {
+            return Err(Fehler::Text("Zielrichtung zu steil – nicht angefahren.".into()));
+        }
+        self.hinweis("Positionieren nicht verfügbar – Anfahren über die Motorgeschwindigkeit");
+        let ergebnis = self.regle_richtung(hz, v);
+        if self.motor_an {
+            let _ = self.versuch(rpc::MOT_VELOCITY, "0,0");
+            let halt = self.ruf(rpc::MOT_STOP, rpc::MOT_NORMAL);
+            if ergebnis.is_ok() {
+                halt?;
+            }
+        }
+        let rest = ergebnis?;
+        self.hinweis(format!("Richtung angefahren, Abweichung {:.1} cgon", rest / GON_ZU_RAD * 100.0));
         Ok(())
+    }
+
+    fn regle_richtung(&mut self, hz: f64, v: f64) -> Erg<f64> {
+        use std::f64::consts::{PI, TAU};
+        self.ruf(rpc::MOT_START, rpc::MOT_OCONST)?;
+        let bis = Instant::now() + FAHRT_ZEIT;
+        let mut bester = f64::INFINITY;
+        loop {
+            self.pruefe_abbruch()?;
+            let (d_hz, d_v) = self.abstand_zur_richtung(hz, v, PI, TAU)?;
+            let rest = d_hz.abs().max(d_v.abs());
+            if rest <= FAHRT_GENAU {
+                // Erst nach dem Ausschwingen gilt die Richtung als erreicht
+                self.ruf(rpc::MOT_VELOCITY, "0,0")?;
+                thread::sleep(Duration::from_millis(300));
+                let (d_hz, d_v) = self.abstand_zur_richtung(hz, v, PI, TAU)?;
+                let rest = d_hz.abs().max(d_v.abs());
+                if rest <= 2.0 * FAHRT_GENAU {
+                    return Ok(rest);
+                }
+                continue;
+            }
+            bester = bester.min(rest);
+            if rest > bester + FAHRT_FALSCH {
+                return Err(Fehler::Text("Instrument dreht vom Ziel weg – angehalten.".into()));
+            }
+            if Instant::now() >= bis {
+                return Err(Fehler::Text(format!("Richtung nach {} s nicht erreicht – angehalten.", FAHRT_ZEIT.as_secs())));
+            }
+            self.ruf(rpc::MOT_VELOCITY, &format!("{:.5},{:.5}", fahrtempo(d_hz), fahrtempo(d_v)))?;
+        }
+    }
+
+    /// Restdrehung (Hz, V) [rad]; steht das Fernrohr in Lage II, gilt die Zielrichtung in Lage II.
+    fn abstand_zur_richtung(&mut self, hz: f64, v: f64, pi: f64, voll: f64) -> Erg<(f64, f64)> {
+        let m = self.lies(geocom::RPC_TMC_GET_ANGLE, "0", ZEIT_KURZ)?;
+        let (Some(ist_hz), Some(ist_v)) = (m.hz_gon, m.v_gon) else {
+            return Err(Fehler::Text("Keine Winkel vom Gerät – angehalten.".into()));
+        };
+        self.status(|s| s.winkel = Some((ist_hz, ist_v)));
+        let (ist_hz, ist_v) = (ist_hz * GON_ZU_RAD, ist_v * GON_ZU_RAD);
+        let (hz, v) = if ist_v > pi { (hz + pi, voll - v) } else { (hz, v) };
+        Ok(((hz - ist_hz + pi).rem_euclid(voll) - pi, v - ist_v))
     }
 
     fn fahre_an(&mut self, hz: f64, v: f64, suchen: bool) -> Erg<String> {
@@ -1079,8 +1214,12 @@ impl Werk {
                 self.warte_auf_stillstand(&o)?;
             }
         } else if o.vorgabe.modus == MessModus::Prisma && o.atr_vor_messung {
-            self.zustand(Zustand::Sucht);
-            self.ruf(rpc::FINE_ADJUST, FEINSUCHE)?;
+            if sperre(&self.g.status).hat_lock {
+                self.zustand(Zustand::Sucht);
+                self.ruf(rpc::FINE_ADJUST, FEINSUCHE)?;
+            } else {
+                self.hinweis("ATR nicht verfügbar – gemessen wird ohne automatische Feinanzielung");
+            }
         }
         self.zustand(Zustand::Misst);
         self.stoppe_tracking()?;
@@ -1163,6 +1302,70 @@ impl Werk {
         Ok(m)
     }
 
+    // ── LOCK-Tasten-Test ─────────────────────────────────────────────────────
+
+    /// Zeichnet auf, ob sich beim Drücken der LOCK-Taste ein lesbarer Zustand ändert: mit Abfragen, bei ruhender
+    /// Leitung und mit Motorregler für Handbedienung. Schaltet selbst kein LOCK und verstellt keine Messeinstellung.
+    fn pruefe_taste(&mut self, icon_laeuft: bool) -> Erg<()> {
+        let mut b = format!(
+            "LOCK-Tasten-Test  {}\r\nGerät: {}\r\niCON läuft laut Bediener: {}\r\n",
+            chrono::Local::now().format("%d.%m.%Y %H:%M:%S"),
+            sperre(&self.g.status).geraet,
+            if icon_laeuft { "ja" } else { "nein" }
+        );
+        let ergebnis = self.beobachte_taste(&mut b);
+        if let Err(e) = &ergebnis {
+            b.push_str(&format!("TEST BEENDET: {}\r\n", e.text()));
+        }
+        let _ = self.tx.send(Meldung::Pruefbericht(b));
+        ergebnis?;
+        self.hinweis("LOCK-Tasten-Test beendet");
+        Ok(())
+    }
+
+    fn beobachte_taste(&mut self, b: &mut String) -> Erg<()> {
+        let dauer = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(20) };
+        let takt = dauer / 40;
+        for (nr, (titel, abfragen)) in [("mit laufenden Abfragen", true), ("Leitung ruht", false), ("Motorregler auf Handbedienung (6001,2)", true)].into_iter().enumerate() {
+            if nr == 2 {
+                let (_, z) = self.ruf_roh(rpc::MOT_START, rpc::MOT_MANUPOS, ZEIT_KURZ)?;
+                b.push_str(&format!("\r\n6001(2) -> {z}\r\n"));
+            }
+            self.hinweis(format!("Phase {} von 3 ({} s): LOCK-Taste am Instrument drücken, dann das Prisma langsam bewegen", nr + 1, dauer.as_secs()));
+            b.push_str(&format!("\r\nPhase {}: {titel}\r\n", nr + 1));
+            self.lies_tastenzustand(b)?;
+            let bis = Instant::now() + dauer;
+            let mut naechste = Instant::now() + takt;
+            while Instant::now() < bis {
+                self.pruefe_abbruch()?;
+                // Auch unverlangte Zeilen des Geräts festhalten
+                if let Some(z) = self.zeile_empfangen(Duration::from_millis(20))? {
+                    b.push_str(&format!("{}  UNVERLANGT: {z}\r\n", chrono::Local::now().format("%H:%M:%S%.3f")));
+                }
+                if abfragen && Instant::now() >= naechste {
+                    naechste = Instant::now() + takt;
+                    self.lies_tastenzustand(b)?;
+                }
+            }
+            self.lies_tastenzustand(b)?;
+        }
+        Ok(())
+    }
+
+    /// Eine Zeile mit LOCK-Schalter, ATR-Schalter, LOCK-Status und Winkeln.
+    fn lies_tastenzustand(&mut self, b: &mut String) -> Erg<()> {
+        b.push_str(&chrono::Local::now().format("%H:%M:%S%.3f").to_string());
+        for (name, nr, p) in [("LOCK", rpc::GET_LOCK, ""), ("ATR", rpc::GET_ATR, ""), ("Status", rpc::GET_LOCK_STATUS, ""), ("Winkel", geocom::RPC_TMC_GET_ANGLE, "0")] {
+            match self.ruf_roh(nr, p, ZEIT_KURZ) {
+                Ok((a, _)) => b.push_str(&format!("  {name}={}:{}", a.rc, a.daten.join(","))),
+                Err(Fehler::Zeit(_)) => b.push_str(&format!("  {name}=keine Antwort")),
+                Err(e) => return Err(e),
+            }
+        }
+        b.push_str("\r\n");
+        Ok(())
+    }
+
     // ── ATR/LOCK-Test ────────────────────────────────────────────────────────
 
     /// Probiert alle benutzten Befehle am Gerät und schreibt einen Bericht (Zielverfolgung.md, Phase 0).
@@ -1181,7 +1384,7 @@ impl Werk {
             Err(e) => return Err(e),
         };
         let hier = position(hz, v);
-        let schritte: [(&str, i32, &str); 37] = [
+        let schritte: [(&str, i32, &str); 42] = [
             ("Firmware", rpc::SW_VERSION, ""),
             ("Name", rpc::INSTRUMENT_NAME, ""),
             ("Seriennummer", rpc::INSTRUMENT_NO, ""),
@@ -1190,6 +1393,8 @@ impl Werk {
             ("Zieltyp Prisma", 17021, "0"),
             ("Atmosphäre", 2029, ""),
             ("Prismenkonstante", 2023, ""),
+            ("Prismentyp", rpc::GET_PRISM_TYPE, ""),
+            ("Prismentyp (neu)", 17031, ""),
             ("ATR-Zustand", rpc::GET_ATR, ""),
             ("LOCK-Zustand", rpc::GET_LOCK, ""),
             ("Positionieren auf der Stelle", rpc::POSITION, &hier),
@@ -1204,11 +1409,14 @@ impl Werk {
             ("LOCK-Status (1 = eingerastet)", rpc::GET_LOCK_STATUS, ""),
             ("EDM laufend (7)", 2020, "7"),
             ("Messung starten", 2008, "1,1"),
-            ("laufende Messung 1", 2108, "200,1"),
-            ("laufende Messung 2", 2108, "200,1"),
-            ("laufende Messung 3", 2108, "200,1"),
-            ("laufende Messung 4", 2108, "200,1"),
-            ("laufende Messung 5", 2108, "200,1"),
+            ("laufende Messung 1", 2108, "1000,1"),
+            ("laufende Messung 2", 2108, "1000,1"),
+            ("laufende Messung 3", 2108, "1000,1"),
+            ("laufende Messung 4", 2108, "1000,1"),
+            ("laufende Messung 5", 2108, "1000,1"),
+            ("laufende Messung 6", 2108, "1000,1"),
+            ("laufende Messung 7", 2108, "1000,1"),
+            ("laufende Messung 8", 2108, "1000,1"),
             ("Messung beenden", 2008, "3,1"),
             ("EDM zurück", 2020, &edm),
             ("Standardmessung", 2008, "1,1"),
@@ -1244,6 +1452,11 @@ impl Werk {
         self.hinweis("ATR/LOCK-Test beendet");
         Ok(())
     }
+}
+
+/// Geschwindigkeit [rad/s] zu einer Restdrehung [rad].
+fn fahrtempo(d: f64) -> f64 {
+    if d.abs() <= FAHRT_GENAU / 2.0 { 0.0 } else { (d * FAHRT_VERSTAERKUNG).abs().clamp(FAHRT_MIN, FAHRT_MAX).copysign(d) }
 }
 
 fn position(hz_gon: f64, v_gon: f64) -> String {
@@ -1408,6 +1621,44 @@ mod tests {
         warte(2, || w.lock().unwrap().drehung == [0.0; 2]);
     }
 
+    /// Verhalten des iCR70 vom 02.12.2026: ATR/LOCK nicht verfügbar, TMC_SetPrismCorr abgelehnt.
+    fn ohne_robotik(w: &mut Welt) {
+        w.abgelehnt = [18005, 18006, 18007, 6021, 9013, 9027, 9029, 9037, 9048, 9051].map(|n| (n, 27)).to_vec();
+        w.abgelehnt.push((2024, 26));
+        w.prisma = [1.0, 4.0, 0.1];
+        (w.hz, w.v, _) = w.polar();
+    }
+
+    #[test]
+    fn ohne_freischaltung_wird_gemessen_und_klar_gemeldet() {
+        let (d, _) = starte(Optionen { atr_vor_messung: true, ..optionen() }, ohne_robotik);
+        d.sende(Auftrag::Messen(1.5));
+        assert!(messung(&d).unwrap().schraegstrecke_m.is_some());
+        assert!(!d.status().hat_lock && d.status().lock_gesperrt);
+        d.sende(Auftrag::Einrasten { rundum: false });
+        warte(5, || !d.beschaeftigt());
+        assert!(d.status().meldung.contains("Freischaltung"), "{}", d.status().meldung);
+    }
+
+    #[test]
+    fn prismenkonstante_ueber_den_prismentyp() {
+        let mut o = optionen();
+        o.vorgabe.prismenkonstante_mm = 23.1;
+        let (d, w) = starte(o, ohne_robotik);
+        d.sende(Auftrag::Messen(1.5));
+        assert!(messung(&d).is_ok());
+        assert!((w.lock().unwrap().prismenkonstante - 0.0231).abs() < 1e-9);
+    }
+
+    #[test]
+    fn falsche_prismenkonstante_wird_nicht_gemessen() {
+        let mut o = optionen();
+        o.vorgabe.prismenkonstante_mm = -17.5;
+        let (d, _) = starte(o, ohne_robotik);
+        d.sende(Auftrag::Messen(1.5));
+        assert!(messung(&d).unwrap_err().contains("Prismenkonstante"));
+    }
+
     #[test]
     fn stopp_bricht_warten_auf_das_prisma_ab() {
         let (d, w) = starte(optionen(), |w| w.sichtbar = false);
@@ -1500,6 +1751,103 @@ mod tests {
             !t.is_empty()
         });
         assert!(t.contains("SpeedSearch") && t.contains("GetFullMeas") && !t.contains("KEINE ANTWORT"));
+    }
+
+    fn anfahren(d: &Dienst, hz: f64, v: f64) -> Result<String, String> {
+        warte(5, || d.status().verbunden);
+        d.sende(Auftrag::Anfahren { hz, v, suchen: false });
+        ergebnis_anfahren(d)
+    }
+
+    fn ergebnis_anfahren(d: &Dienst) -> Result<String, String> {
+        let mut erg = None;
+        warte(40, || {
+            while let Some(m) = d.naechste_meldung() {
+                if let Meldung::Anfahren(r) = m {
+                    erg = Some(r);
+                }
+            }
+            erg.is_some()
+        });
+        erg.unwrap()
+    }
+
+    #[test]
+    fn anfahren_ueber_den_motor() {
+        // Funklaufzeit wie am Gerät; kürzester Weg über die Nullrichtung
+        let (d, w) = starte(optionen(), |w| {
+            ohne_robotik(w);
+            w.verzoegerung = Duration::from_millis(60);
+            (w.hz, w.v) = (0.3, 1.5);
+        });
+        anfahren(&d, 380.0, 95.0).unwrap();
+        let w = w.lock().unwrap();
+        assert!((w.hz - 380.0 * GON_ZU_RAD).abs() < 5e-4 && (w.v - 95.0 * GON_ZU_RAD).abs() < 5e-4, "{} {}", w.hz, w.v);
+        assert_eq!(w.drehung, [0.0; 2]);
+        assert!(w.protokoll.last().is_some_and(|_| w.protokoll.iter().any(|z| z.contains("%R1Q,6002"))));
+    }
+
+    #[test]
+    fn falsche_drehrichtung_haelt_an() {
+        let (d, w) = starte(optionen(), |w| {
+            ohne_robotik(w);
+            w.verkehrt = true;
+        });
+        assert!(anfahren(&d, 100.0, 100.0).unwrap_err().contains("weg"));
+        assert_eq!(w.lock().unwrap().drehung, [0.0; 2]);
+    }
+
+    #[test]
+    fn stopp_haelt_die_motorfahrt_an() {
+        let (d, w) = starte(optionen(), ohne_robotik);
+        warte(5, || d.status().verbunden);
+        d.sende(Auftrag::Anfahren { hz: 200.0, v: 100.0, suchen: false });
+        warte(5, || w.lock().unwrap().drehung != [0.0; 2]);
+        d.stopp();
+        assert!(ergebnis_anfahren(&d).is_err());
+        assert_eq!(w.lock().unwrap().drehung, [0.0; 2]);
+    }
+
+    #[test]
+    fn funkabbruch_in_der_fahrt_haelt_nach_neuverbinden_an() {
+        let (d, w) = starte(optionen(), ohne_robotik);
+        warte(5, || d.status().verbunden);
+        d.sende(Auftrag::Anfahren { hz: 200.0, v: 100.0, suchen: false });
+        warte(5, || w.lock().unwrap().drehung != [0.0; 2]);
+        w.lock().unwrap().unterbrochen = true;
+        warte(5, || d.status().neu_verbinden);
+        assert!(w.lock().unwrap().drehung != [0.0; 2]);
+        w.lock().unwrap().unterbrochen = false;
+        warte(10, || d.status().verbunden);
+        assert_eq!(w.lock().unwrap().drehung, [0.0; 2]);
+    }
+
+    #[test]
+    fn zu_steil_wird_nicht_gefahren() {
+        let (d, w) = starte(optionen(), ohne_robotik);
+        assert!(anfahren(&d, 100.0, 5.0).unwrap_err().contains("steil"));
+        assert!(!w.lock().unwrap().protokoll.iter().any(|z| z.contains("%R1Q,6001")));
+    }
+
+    #[test]
+    fn tastentest_beobachtet_ohne_lock_zu_schalten() {
+        let (d, w) = starte(optionen(), ohne_robotik);
+        warte(5, || d.status().verbunden);
+        w.lock().unwrap().protokoll.clear();
+        d.sende(Auftrag::TastenTest { icon_laeuft: true });
+        let mut t = String::new();
+        warte(20, || {
+            while let Some(m) = d.naechste_meldung() {
+                if let Meldung::Pruefbericht(b) = m {
+                    t = b;
+                }
+            }
+            !t.is_empty()
+        });
+        assert!(t.contains("Phase 3") && t.contains("Bediener: ja") && !t.contains("TEST BEENDET"), "{t}");
+        let w = w.lock().unwrap();
+        // Höchstens das Ausschalten beim Verbinden, kein Einschalten und kein Anzielen
+        assert!(!w.protokoll.iter().any(|z| z.contains("%R1Q,9") || (z.contains(",18007,") && z.ends_with(":1"))));
     }
 
     #[test]

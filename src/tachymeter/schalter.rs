@@ -177,7 +177,7 @@ mod tests {
         let t0 = Instant::now();
         let mut s = Schalter::neu("Reflektorlos", Protokoll::GeoCom, zwei_befehle(), "ok", t0);
         s.naechster_befehl(t0);
-        s.zeile("%R1P,0,0:1800", t0);
+        s.zeile("%R1P,0,0:778", t0);
         let e = s.ergebnis().unwrap();
         assert!(!e.ok);
         assert!(e.text.contains("GRC_EDM_DEV_NOT_INSTALLED"), "{}", e.text);

@@ -105,6 +105,9 @@ pub fn leiste(ui: &mut egui::Ui, geraet: &mut Geraet) {
     if st.akku.is_some_and(|a| a <= AKKU_WARNUNG) {
         ui.colored_label(Color32::RED, "⚠ Akku des Instruments fast leer");
     }
+    if st.verbunden && st.lock_gesperrt {
+        ui.colored_label(FARBE_SUCHT, "⚠ ATR/LOCK am Gerät nicht verfügbar (GRC 27) – GeoCOM-Robotik-Freischaltung prüfen. Messen von Hand ist möglich.");
+    }
     if let Some(w) = &st.warnung {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format!("⚠ {w}")).strong().color(Color32::RED));
@@ -216,7 +219,7 @@ pub fn gruppe(ui: &mut egui::Ui, projekt: &Projekt, geraet: &mut Geraet, wiederg
         }
         let e = &projekt.einstellungen;
         ui.label(format!("Prisma: {}, Konstante {} mm – bitte mit der am Instrument gültigen Konstante vergleichen (360°-Prismen!)", e.prisma_name, f(e.prisma_konstante_mm, 1)));
-        ui.label(RichText::new("iCON build muss beendet sein: Das Instrument kann nur von einem Programm gesteuert werden.").small());
+        ui.label(RichText::new("Zum Messen iCON build beenden: Das Instrument soll nur von einem Programm gesteuert werden (Ausnahme: LOCK-Tasten-Test).").small());
         ui.horizontal_wrapped(|ui| {
             let frei = geraet.ist_verbunden() && !geraet.beschaeftigt();
             if ui
@@ -226,6 +229,16 @@ pub fn gruppe(ui: &mut egui::Ui, projekt: &Projekt, geraet: &mut Geraet, wiederg
                 && let Err(t) = geraet.robotik_auftrag(Auftrag::Pruefung)
             {
                 *meldung = t;
+            }
+            for (text, icon_laeuft) in [("LOCK-Taste testen (iCON läuft)", true), ("LOCK-Taste testen (iCON beendet)", false)] {
+                if ui
+                    .add_enabled(frei, egui::Button::new(text).min_size(Vec2::new(200.0, 32.0)))
+                    .on_hover_text("Dreimal 20 s: jeweils die LOCK-Taste am Instrument drücken und das Prisma langsam bewegen. Nach dem Drücken kann das Instrument dem Prisma folgen.")
+                    .clicked()
+                    && let Err(t) = geraet.robotik_auftrag(Auftrag::TastenTest { icon_laeuft })
+                {
+                    *meldung = t;
+                }
             }
             if ui.button("Sitzung wiedergeben …").clicked()
                 && let Some(p) = rfd::FileDialog::new().add_filter("GeoCOM-Rohprotokoll", &["log"]).set_directory(&e.projekt_verzeichnis).pick_file()
@@ -238,7 +251,7 @@ pub fn gruppe(ui: &mut egui::Ui, projekt: &Projekt, geraet: &mut Geraet, wiederg
             }
         });
         if let Some(b) = geraet.robotik_bericht.take() {
-            let name = format!("ATR-LOCK-Test-{}.txt", jetzt().format("%Y%m%d-%H%M%S"));
+            let name = format!("{}-{}.txt", if b.starts_with("LOCK-Tasten") { "LOCK-Tasten-Test" } else { "ATR-LOCK-Test" }, jetzt().format("%Y%m%d-%H%M%S"));
             let pfad = if e.ist_geladen() { e.get_pfad(&name) } else { crate::grundlagen::pfade::benutzer_get(&name) };
             *meldung = match std::fs::write(&pfad, b) {
                 Ok(()) => format!("Bericht gespeichert: {}", pfad.display()),
@@ -312,7 +325,7 @@ impl Wiedergabe {
                 if ui.add(egui::Slider::new(&mut self.stelle, 0..=letzte).show_value(false)).changed() {
                     self.laeuft = self.laeuft.map(|_| (Instant::now(), self.zeit(self.stelle)));
                 }
-                ui.label(self.saetze[self.stelle].zeit.format("%d.%m.%Y %H:%M:%S%.1f").to_string());
+                ui.label(self.saetze[self.stelle].zeit.format("%d.%m.%Y %H:%M:%S%.3f").to_string());
             });
             self.zeichne_spur(ui);
             for i in self.stelle.saturating_sub(9)..=self.stelle {
@@ -323,7 +336,7 @@ impl Wiedergabe {
                     _ => Color32::from_rgb(150, 80, 0),
                 };
                 let klartext = (s.richtung == '<').then(|| geocom::parse_antwort(&s.zeile, s.rpc)).flatten().map_or_else(String::new, |m| format!("   {}", m.text()));
-                ui.label(RichText::new(format!("{} {} {}{klartext}", s.zeit.format("%H:%M:%S%.1f"), s.richtung, s.zeile)).monospace().size(11.0).color(farbe));
+                ui.label(RichText::new(format!("{} {} {}{klartext}", s.zeit.format("%H:%M:%S%.3f"), s.richtung, s.zeile)).monospace().size(11.0).color(farbe));
             }
             ui.allocate_space(ui.available_size() * Vec2::new(1.0, 0.0));
         });
