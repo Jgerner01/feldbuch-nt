@@ -19,6 +19,11 @@ const DATEINAME: &str = "Einstellungen.xml";
 const STANDARD_MESSMODUS: &str = "Prisma";
 /// Standard-Prisma.
 const STANDARD_PRISMA: &str = "GPR1 Standard";
+/// Leica-Prismen mit eigener Konstante [mm] (Leica-Zählweise, Rundprisma = 0).
+pub const PRISMA_360: (&str, f64) = ("GRZ4 / GRZ122", 23.1);
+pub const PRISMA_MINI: (&str, f64) = ("GMP111 / GMP101", 17.5);
+/// Bis Version 0.12.1 falsch hinterlegte Konstanten: (Name, alter Wert, richtiger Wert).
+const PRISMA_KORREKTUR: [(&str, f64, f64); 2] = [(PRISMA_360.0, 0.0, PRISMA_360.1), (PRISMA_MINI.0, -17.5, PRISMA_MINI.1)];
 /// Standard-Baudrate der seriellen Verbindung.
 const STANDARD_BAUDRATE: i32 = 9600;
 /// Standard-Datenbits der seriellen Verbindung.
@@ -296,6 +301,7 @@ impl Einstellungen {
         if let Some(k) = text("PrismaKonstanteMm").and_then(parse_zahl) {
             self.prisma_konstante_mm = k;
         }
+        self.korrigiere_prismenkonstante();
 
         self.dxf_zoom = DxfZoom {
             datei: text("DxfZoomDatei").unwrap_or("").to_string(),
@@ -303,6 +309,13 @@ impl Einstellungen {
             pan_x: zahl("DxfZoomPanX"),
             pan_y: zahl("DxfZoomPanY"),
         };
+    }
+
+    /// Berichtigt die bis 0.12.1 falsch vorgegebenen Konstanten von 360°- und Miniprisma (nur unveränderte Vorgaben).
+    pub fn korrigiere_prismenkonstante(&mut self) {
+        if let Some(k) = PRISMA_KORREKTUR.iter().find(|k| k.0 == self.prisma_name && (k.1 - self.prisma_konstante_mm).abs() < 1e-6) {
+            self.prisma_konstante_mm = k.2;
+        }
     }
 
     /// Speichert alle Einstellungen atomar.
@@ -354,6 +367,24 @@ impl Einstellungen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alte_prismenkonstanten_werden_berichtigt() {
+        let mut e = Einstellungen::mit_pfad(PathBuf::new());
+        e.prisma_name = PRISMA_360.0.into();
+        e.prisma_konstante_mm = 0.0;
+        e.korrigiere_prismenkonstante();
+        assert!((e.prisma_konstante_mm - 23.1).abs() < 1e-9);
+        e.prisma_name = PRISMA_MINI.0.into();
+        e.prisma_konstante_mm = -17.5;
+        e.korrigiere_prismenkonstante();
+        assert!((e.prisma_konstante_mm - 17.5).abs() < 1e-9);
+        // Von Hand eingetragene Werte bleiben
+        e.prisma_name = "Manuell".into();
+        e.prisma_konstante_mm = -17.5;
+        e.korrigiere_prismenkonstante();
+        assert!((e.prisma_konstante_mm + 17.5).abs() < 1e-9);
+    }
 
     fn test_pfad(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("fb-einst-{name}-{}", std::process::id()));

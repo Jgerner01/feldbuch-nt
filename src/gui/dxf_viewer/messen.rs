@@ -5,6 +5,7 @@
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Stroke, Vec2};
 
+use crate::daten::einstellungen::{PRISMA_360, PRISMA_MINI};
 use crate::daten::messdaten;
 use crate::daten::messprotokoll::{self, Eintrag, Ereignis};
 use crate::daten::modelle::{NeupunktRohdaten, StationierungsErgebnis};
@@ -39,8 +40,8 @@ const ZIEL_LUECKE_PX: f32 = 5.0;
 /// Leica-Prismen: (Name, Konstante [mm], Beschreibung).
 const PRISMEN: [(&str, f64, &str); 5] = [
     ("GPR1 / GPH1P", 0.0, "Standard-Vollprisma"),
-    ("GRZ4 / GRZ122", 0.0, "360°-Rundprisma"),
-    ("GMP111 / GMP101", -17.5, "Miniaturprisma"),
+    (PRISMA_360.0, PRISMA_360.1, "360°-Rundprisma"),
+    (PRISMA_MINI.0, PRISMA_MINI.1, "Miniaturprisma"),
     ("Folie / Kleintarget", 34.4, "Reflexfolie (EDM Tape)"),
     ("Reflektorlos", 0.0, "Messung ohne Prisma (RL)"),
 ];
@@ -49,8 +50,8 @@ const PRISMEN: [(&str, f64, &str); 5] = [
 fn prisma_bild(name: &str) -> egui::ImageSource<'static> {
     match name {
         "GPR1 / GPH1P" => egui::include_image!("../../../icons/prisma_standard.png"),
-        "GRZ4 / GRZ122" => egui::include_image!("../../../icons/prisma_360.png"),
-        "GMP111 / GMP101" => egui::include_image!("../../../icons/prisma_mini.png"),
+        n if n == PRISMA_360.0 => egui::include_image!("../../../icons/prisma_360.png"),
+        n if n == PRISMA_MINI.0 => egui::include_image!("../../../icons/prisma_mini.png"),
         "Folie / Kleintarget" => egui::include_image!("../../../icons/prisma_folie.png"),
         _ => egui::include_image!("../../../icons/prisma_reflektorlos.png"),
     }

@@ -626,6 +626,19 @@ impl eframe::App for FeldbuchApp {
             }
             let _ = e.speichern();
         }
+        // Mit LOCK wird das 360°-Prisma benutzt: Prisma und Konstante umstellen
+        if self.geraet.robotik.verfolgt && !self.geraet.reflektorlos {
+            let e = &mut self.projekt.einstellungen;
+            let (name, mm) = crate::daten::einstellungen::PRISMA_360;
+            if e.prisma_name != name || (e.prisma_konstante_mm - mm).abs() > 1e-6 {
+                e.prisma_name = name.to_string();
+                e.prisma_konstante_mm = mm;
+                let _ = e.speichern();
+                let text = format!("LOCK: Prisma auf {name} (360°, Konstante +{mm} mm) umgestellt");
+                protokoll::log("TACHY", &text);
+                self.meldungen.push(text);
+            }
+        }
         self.geraet.setze_vorgabe(crate::tachymeter::einrichtung::Vorgabe::aus_einstellungen(&self.projekt.einstellungen));
         let rohlog = robotik::rohlog_pfad(&self.projekt.einstellungen);
         self.geraet.setze_robotik(&self.projekt.rechenparameter.params.robotik, rohlog);
