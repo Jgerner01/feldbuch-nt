@@ -250,6 +250,7 @@ fn gnss_bereich(ui: &mut egui::Ui, g: &mut GnssParameter) {
 fn robotik_bereich(ui: &mut egui::Ui, r: &mut RobotikParameter) {
     bereich(ui, "Zielverfolgung (Leica iCR70)", egui::Color32::from_rgb(120, 60, 130), |ui| {
         for (text, wert) in [
+            ("Messen aus laufender Streckenmessung (schnell, wie iCON)", &mut r.dauermessung),
             ("ATR vor jeder Messung ohne LOCK", &mut r.atr_vor_messung),
             ("Mit LOCK: auf Stillstand warten", &mut r.stillstand_warten),
             ("Nach Verbindungsabbruch weiterverfolgen", &mut r.weiterverfolgen),

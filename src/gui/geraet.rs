@@ -196,6 +196,7 @@ impl Geraet {
             robotik: Status::default(),
             robotik_optionen: Optionen {
                 vorgabe: Vorgabe::aus_einstellungen(e),
+                dauermessung: true,
                 atr_vor_messung: true,
                 stillstand_warten: true,
                 stillstand_lage_mm: 3.0,
@@ -1090,6 +1091,7 @@ impl Geraet {
     pub fn setze_robotik(&mut self, r: &crate::daten::rechenparameter::RobotikParameter, rohlog: Option<std::path::PathBuf>) {
         let o = &mut self.robotik_optionen;
         o.vorgabe = self.vorgabe;
+        o.dauermessung = r.dauermessung;
         o.atr_vor_messung = r.atr_vor_messung;
         o.stillstand_warten = r.stillstand_warten;
         o.stillstand_lage_mm = r.stillstand_lage_mm;

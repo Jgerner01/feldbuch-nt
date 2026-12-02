@@ -139,6 +139,8 @@ pub struct Status {
 #[derive(Clone, Debug)]
 pub struct Optionen {
     pub vorgabe: Vorgabe,
+    /// Prisma: Streckenmessung läuft ständig, „Messen“ übernimmt den aktuellen Wert.
+    pub dauermessung: bool,
     pub atr_vor_messung: bool,
     pub stillstand_warten: bool,
     pub stillstand_lage_mm: f64,
@@ -315,6 +317,9 @@ struct Werk {
     /// Der letzte Neustart des Trackings ist gescheitert und wird im nächsten Takt wiederholt.
     tracking_neu: bool,
     joystick: Option<(f64, f64)>,
+    /// Dauermessung: vom Gerät abgelehnt (bis zum Neuverbinden) bzw. nach Untätigkeit angehalten.
+    dauer_gesperrt: bool,
+    dauer_pause: bool,
     /// Motorregler ist eingeschaltet (nach einem Verbindungsabbruch zuerst anhalten).
     motor_an: bool,
     stillstand: Stillstand,
@@ -344,6 +349,8 @@ impl Werk {
             tracking_neu: false,
             joystick: None,
             motor_an: false,
+            dauer_gesperrt: false,
+            dauer_pause: false,
             stillstand: Stillstand::default(),
             letzte: None,
             verloren_seit: None,
@@ -606,6 +613,8 @@ impl Werk {
             s.hat_lock = lock;
             s.lock_gesperrt = gesperrt;
         });
+        self.dauer_gesperrt = false;
+        self.dauer_pause = false;
         if gesperrt {
             self.hinweis(LOCK_FEHLT);
         }
@@ -679,6 +688,8 @@ impl Werk {
             if self.faellig(T_VERFOLGEN, TAKT) {
                 self.verfolge()?;
             }
+        } else if self.dauer_gewuenscht() && !self.dauer_pause {
+            self.treibe_dauermessung()?;
         } else {
             if self.opt().winkel_lesen && self.faellig(T_WINKEL, TAKT_WINKEL) {
                 match self.lies(geocom::RPC_TMC_GET_ANGLE, "0", ZEIT_KURZ) {
@@ -703,6 +714,76 @@ impl Werk {
             self.status(|s| s.akku = a);
         }
         Ok(())
+    }
+
+    // ── Dauermessung ohne LOCK (wie iCON build) ──────────────────────────────
+
+    fn dauer_gewuenscht(&self) -> bool {
+        let o = sperre(&self.g.optionen);
+        o.dauermessung && o.vorgabe.modus == MessModus::Prisma && !self.dauer_gesperrt
+    }
+
+    /// Hält die laufende Streckenmessung in Gang und liest den aktuellen Wert; nach Untätigkeit wird sie angehalten.
+    fn treibe_dauermessung(&mut self) -> Erg<()> {
+        if !self.tracking {
+            self.richte_ein()?;
+            match self.starte_tracking() {
+                Ok(()) => self.letzte_bewegung.0 = Instant::now(),
+                Err(Fehler::Rc(rc)) => {
+                    self.dauer_gesperrt = true;
+                    let _ = self.stoppe_tracking();
+                    self.hinweis(format!("Laufende Streckenmessung nicht möglich ({}) – es wird einzeln gemessen", rpc::fehler_text(rc)));
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        if self.faellig(T_VERFOLGEN, TAKT) {
+            self.lies_live()?;
+        }
+        let pause = self.opt().pause_nach;
+        if !pause.is_zero() && self.letzte_bewegung.0.elapsed() >= pause {
+            self.stoppe_tracking()?;
+            self.dauer_pause = true;
+            self.status(|s| s.live = None);
+            self.hinweis("Laufende Streckenmessung nach Untätigkeit angehalten – „Messen“ startet sie wieder");
+        }
+        Ok(())
+    }
+
+    /// Übernimmt den aktuellen Wert der laufenden Messung (je Messung ein frischer Wert, ggf. gemittelt).
+    fn messe_laufend(&mut self, o: &Optionen, zielhoehe: f64) -> Erg<TachymeterMessung> {
+        if !self.tracking {
+            self.starte_tracking()?;
+        }
+        let mut werte = Vec::new();
+        let bis = Instant::now() + ZEIT_MESSEN;
+        while werte.len() < o.anzahl.clamp(1, 20) {
+            self.pruefe_abbruch()?;
+            let m = match self.lies(geocom::RPC_TMC_GET_SIMPLE_MEA, "300,1", ZEIT_KURZ) {
+                Ok(m) => Some(m),
+                Err(Fehler::Rc(_)) => None,
+                Err(e) => return Err(e),
+            };
+            match m.filter(|m| gueltige_strecke(m).is_some() && m.hz_gon.is_some() && m.v_gon.is_some()) {
+                Some(m) => {
+                    werte.push(m);
+                    if werte.len() < o.anzahl {
+                        thread::sleep(TAKT);
+                    }
+                }
+                None if Instant::now() >= bis => return Err(Fehler::Text("Keine Strecke – Prisma anzielen.".into())),
+                None => thread::sleep(Duration::from_millis(100)),
+            }
+        }
+        let mut m = mittel(&werte);
+        self.ergaenze_zusatzdaten(&mut m)?;
+        m.zielhoehe_m = Some(zielhoehe);
+        m.lock_status = Some("AUS".into());
+        m.bemerkung = if werte.len() > 1 { format!("Mittel aus {} Werten der laufenden Messung", werte.len()) } else { "aus laufender Messung".into() };
+        self.dauer_pause = false;
+        self.letzte_bewegung.0 = Instant::now();
+        Ok(m)
     }
 
     // ── Joystick ─────────────────────────────────────────────────────────────
@@ -933,7 +1014,7 @@ impl Werk {
         if let Some(l) = &self.letzte {
             let grenze = SPRUNG_GRUND_M + SPRUNG_TEMPO * l.zeit.elapsed().as_secs_f64();
             let d = abstand(lokal(l.hz, l.v, l.s), p);
-            if d > grenze && self.opt().sprungwarnung {
+            if d > grenze && self.opt().sprungwarnung && self.verfolgt {
                 let t = format!("Ziel um {d:.1} m gesprungen – ist es das richtige Prisma?");
                 self.hinweis(t.clone());
                 self.status(|s| s.warnung = Some(t));
@@ -1222,6 +1303,15 @@ impl Werk {
             }
         }
         self.zustand(Zustand::Misst);
+        // Ohne LOCK und ohne ATR: den aktuellen Wert der laufenden Messung übernehmen (wie iCON build)
+        let mit_atr = o.atr_vor_messung && sperre(&self.g.status).hat_lock;
+        if !self.verfolgt && !mit_atr && self.dauer_gewuenscht() {
+            let ergebnis = self.messe_laufend(&o, zielhoehe);
+            if !matches!(ergebnis, Err(Fehler::Leitung(_))) {
+                let _ = self.versuch(if ergebnis.is_ok() { geocom::RPC_BMM_BEEP_NORMAL } else { geocom::RPC_BMM_BEEP_ALARM }, "");
+            }
+            return ergebnis;
+        }
         self.stoppe_tracking()?;
         let ergebnis = self.messe_stehend(&o, zielhoehe);
         // Das Ergebnis geht vor: scheitert nur das Danach, wird es im nächsten Takt nachgeholt
@@ -1271,6 +1361,14 @@ impl Werk {
             werte.push(m);
         }
         let mut m = mittel(&werte);
+        self.ergaenze_zusatzdaten(&mut m)?;
+        m.zielhoehe_m = Some(zielhoehe);
+        m.lock_status = Some(if self.verfolgt { "LOCKED_IN" } else { "AUS" }.into());
+        Ok(m)
+    }
+
+    /// Neigung, Atmosphäre, EDM-Programm und Prismenkonstante zur Messung.
+    fn ergaenze_zusatzdaten(&mut self, m: &mut TachymeterMessung) -> Erg<()> {
         for (nr, p) in [(geocom::RPC_TMC_GET_ANGLE1, "1"), (geocom::RPC_TMC_GET_ATM_CORR, ""), (geocom::RPC_TMC_GET_EDM_MODE, ""), (geocom::RPC_TMC_GET_PRISM_CORR, "")] {
             let z = match self.lies(nr, p, ZEIT_KURZ) {
                 Ok(z) => z,
@@ -1297,9 +1395,7 @@ impl Werk {
                 _ => m.prismenkonstante_mm = z.prismenkonstante_mm,
             }
         }
-        m.zielhoehe_m = Some(zielhoehe);
-        m.lock_status = Some(if self.verfolgt { "LOCKED_IN" } else { "AUS" }.into());
-        Ok(m)
+        Ok(())
     }
 
     // ── LOCK-Tasten-Test ─────────────────────────────────────────────────────
@@ -1496,6 +1592,7 @@ mod tests {
     fn optionen() -> Optionen {
         Optionen {
             vorgabe: Vorgabe { modus: MessModus::Prisma, prismenkonstante_mm: 0.0, laser_an: false },
+            dauermessung: false,
             atr_vor_messung: false,
             stillstand_warten: true,
             stillstand_lage_mm: 3.0,
@@ -1827,6 +1924,44 @@ mod tests {
         let (d, w) = starte(optionen(), ohne_robotik);
         assert!(anfahren(&d, 100.0, 5.0).unwrap_err().contains("steil"));
         assert!(!w.lock().unwrap().protokoll.iter().any(|z| z.contains("%R1Q,6001")));
+    }
+
+    #[test]
+    fn messen_uebernimmt_die_laufende_messung() {
+        let (d, w) = starte(Optionen { dauermessung: true, ..optionen() }, ohne_robotik);
+        warte(5, || d.status().live.is_some());
+        let start = w.lock().unwrap().protokoll.iter().filter(|z| z.contains(",2008,")).count();
+        let t = Instant::now();
+        d.sende(Auftrag::Messen(1.5));
+        let m = messung(&d).unwrap();
+        assert!(t.elapsed() < Duration::from_secs(2));
+        assert!((m.schraegstrecke_m.unwrap() - w.lock().unwrap().polar().2).abs() < 1e-3);
+        assert_eq!(m.edm_modus_roh, Some(EDM_LAUFEND));
+        assert!(m.bemerkung.contains("laufender"));
+        // Keine neue Einzelmessung ausgelöst
+        assert_eq!(w.lock().unwrap().protokoll.iter().filter(|z| z.contains(",2008,")).count(), start);
+    }
+
+    #[test]
+    fn dauermessung_pausiert_und_misst_danach_wieder() {
+        let (d, _) = starte(Optionen { dauermessung: true, pause_nach: Duration::from_millis(500), ..optionen() }, ohne_robotik);
+        warte(5, || d.status().live.is_some());
+        warte(5, || d.status().live.is_none());
+        d.sende(Auftrag::Messen(0.0));
+        assert!(messung(&d).is_ok());
+    }
+
+    #[test]
+    fn reflektorlos_misst_einzeln() {
+        let mut o = Optionen { dauermessung: true, ..optionen() };
+        o.vorgabe.modus = MessModus::ReflektorlosKurz;
+        let (d, w) = starte(o, ohne_robotik);
+        warte(5, || d.status().verbunden);
+        thread::sleep(Duration::from_millis(300));
+        assert!(d.status().live.is_none());
+        d.sende(Auftrag::Messen(0.0));
+        let _ = messung(&d);
+        assert!(w.lock().unwrap().protokoll.iter().any(|z| z.contains(",2008,") && z.ends_with(":1,1")));
     }
 
     #[test]

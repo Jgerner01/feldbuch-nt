@@ -20,6 +20,8 @@ use crate::tachymeter::verbindung::{AnalyseTreffer, Zeilenende, analysiere, verf
 const SPALTE_LINKS: f32 = 0.47;
 /// Anteil der rechten Spalte (Original: 588 von 1200 px).
 const SPALTE_RECHTS: f32 = 0.47;
+/// Kleinste Inhaltsbreite [Punkte]; ist das Fenster schmaler, wird waagerecht geblättert.
+const INHALT_MIN_BREITE: f32 = 1100.0;
 const BAUDRATEN: [u32; 8] = [1200, 2400, 4800, 9600, 19_200, 38_400, 57_600, 115_200];
 const DATENBITS: [u8; 2] = [7, 8];
 const PARITAETEN: [&str; 3] = ["None", "Odd", "Even"];
@@ -70,6 +72,27 @@ pub struct KommunikationAnsicht {
 impl KommunikationAnsicht {
     /// Zeichnet die Maske; liefert `true`, wenn sie geschlossen werden soll.
     pub fn zeichne(
+        &mut self,
+        ui: &mut egui::Ui,
+        projekt: &mut Projekt,
+        geraet: &mut Geraet,
+        gnss: Option<&crate::gnss::ansicht::app::LinkStatus>,
+    ) -> bool {
+        // Passt der Inhalt nicht ins Fenster, wird mit seitlichen Bildlaufleisten geblättert
+        let breite = ui.available_width().max(INHALT_MIN_BREITE);
+        egui::ScrollArea::both()
+            .id_salt("kommunikation_blaettern")
+            .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+            .show(ui, |ui| {
+                ui.set_min_width(breite);
+                ui.set_max_width(breite);
+                self.zeichne_inhalt(ui, projekt, geraet, gnss)
+            })
+            .inner
+    }
+
+    fn zeichne_inhalt(
         &mut self,
         ui: &mut egui::Ui,
         projekt: &mut Projekt,

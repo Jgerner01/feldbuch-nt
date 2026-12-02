@@ -102,6 +102,8 @@ impl Default for GnssParameter {
 /// Vorgaben der Zielverfolgung (Leica iCON iCR70, Zielverfolgung-Fragen.md).
 #[derive(Clone, Debug, PartialEq)]
 pub struct RobotikParameter {
+    /// Prisma: Streckenmessung läuft ständig mit, „Messen“ übernimmt den aktuellen Wert (wie iCON build).
+    pub dauermessung: bool,
     /// ATR-Feinanzielung vor jeder Messung ohne LOCK.
     pub atr_vor_messung: bool,
     /// Vor der Messung mit LOCK auf Stillstand des Prismas warten.
@@ -125,6 +127,7 @@ pub struct RobotikParameter {
 impl Default for RobotikParameter {
     fn default() -> Self {
         Self {
+            dauermessung: true,
             atr_vor_messung: true,
             stillstand_warten: true,
             stillstand_lage_mm: 3.0,
@@ -441,6 +444,7 @@ impl RechenparameterManager {
             ("GnssLinieAbstand_m", f(p.gnss.linie_abstand_m, 2)),
             ("GnssLinieZeit_s", f(p.gnss.linie_zeit_s, 1)),
             ("GnssVorhersageMaske_Grad", f(p.gnss.vorhersage_maske_grad, 1)),
+            ("RobotikDauermessung", wahr(p.robotik.dauermessung)),
             ("RobotikAtrVorMessung", wahr(p.robotik.atr_vor_messung)),
             ("RobotikStillstandWarten", wahr(p.robotik.stillstand_warten)),
             ("RobotikStillstandLage_mm", f(p.robotik.stillstand_lage_mm, 1)),
@@ -540,6 +544,7 @@ fn parse_parameter(doc: &XmlDokument) -> Rechenparameter {
                 stillstand_lage_mm: zahl("RobotikStillstandLage_mm", r.stillstand_lage_mm),
                 stillstand_hoehe_mm: zahl("RobotikStillstandHoehe_mm", r.stillstand_hoehe_mm),
                 anzahl: ganz("RobotikAnzahl", r.anzahl).clamp(1, 20),
+                dauermessung: wahrheit("RobotikDauermessung", r.dauermessung),
                 weiterverfolgen: wahrheit("RobotikWeiterverfolgen", r.weiterverfolgen),
                 sprungwarnung: wahrheit("RobotikSprungwarnung", r.sprungwarnung),
                 anfahren_automatisch: wahrheit("RobotikAnfahrenAutomatisch", r.anfahren_automatisch),
@@ -567,7 +572,7 @@ mod tests {
         m.params.polar_massstab_wert = 1.000123;
         m.params.pdf = PdfParameter { massstab: 500.0, querformat: true, rand_mm: 12.0, linie_min_mm: 0.35, symbol_min_mm: 3.0 };
         m.params.dxf = DxfParameter { massstab: 2500.0, symbol_mm: 2.5, text_mm: 3.0 };
-        m.params.robotik = RobotikParameter { anzahl: 3, pause_min: 0, grenzpunkt_codes: "GP, 101".into(), sprungwarnung: false, ..RobotikParameter::default() };
+        m.params.robotik = RobotikParameter { dauermessung: false, anzahl: 3, pause_min: 0, grenzpunkt_codes: "GP, 101".into(), sprungwarnung: false, ..RobotikParameter::default() };
         m.speichern().unwrap();
 
         let neu = RechenparameterManager::initialisiere(&pfad);

@@ -64,11 +64,10 @@ fn ist_text_feld(id: Id) -> bool {
     TEXT_FELDER.lock().is_ok_and(|felder| felder.contains(&id))
 }
 
-/// Installiert die Bildschirmtastatur – nur auf einem Panasonic Toughpad/Toughbook.
+/// Installiert die Bildschirmtastatur. Sie erscheint auf einem Panasonic Toughpad/Toughbook und auf jedem anderen
+/// Gerät, sobald dort mit dem Finger bedient wird (Touch-Ereignis); mit der Maus allein bleibt sie verborgen.
 pub fn installiere(ctx: &egui::Context) {
-    if crate::grundlagen::geraetetyp::ist_panasonic_toughpad() {
-        ctx.add_plugin(Bildschirmtastatur::default());
-    }
+    ctx.add_plugin(Bildschirmtastatur { aktiv: crate::grundlagen::geraetetyp::ist_panasonic_toughpad(), ..Default::default() });
 }
 
 /// Wirkung einer Taste.
@@ -99,6 +98,8 @@ struct Zustand {
     /// Beim ersten Fokus den Feldinhalt markieren, damit die erste Eingabe ihn ersetzt.
     alles_markieren: bool,
     bildschirm: Rect,
+    /// Lage des Eingabefelds (der Ziffernblock erscheint daneben).
+    feld: Option<Rect>,
 }
 
 impl Default for Zustand {
@@ -112,6 +113,7 @@ impl Default for Zustand {
             fokus: None,
             alles_markieren: false,
             bildschirm: Rect::NOTHING,
+            feld: None,
         }
     }
 }
@@ -119,6 +121,8 @@ impl Default for Zustand {
 #[derive(Default)]
 struct Bildschirmtastatur {
     zustaende: HashMap<ViewportId, Zustand>,
+    /// Toughpad erkannt oder Touch-Bedienung beobachtet.
+    aktiv: bool,
 }
 
 /// Eine Taste der Zeilenbeschreibung: Beschriftung, Aktion, Breite in Tasteneinheiten.
@@ -164,12 +168,17 @@ fn zeilen_breite(zeile: &[TastenDef]) -> f32 {
 }
 
 /// Rahmen der Tastatur und alle Tasten für das Fenster `bildschirm`.
-fn layout(text_modus: bool, gross: bool, oben: bool, bildschirm: Rect) -> (Rect, Vec<Taste>) {
+fn layout(text_modus: bool, gross: bool, oben: bool, bildschirm: Rect, feld: Option<Rect>) -> (Rect, Vec<Taste>) {
     let zeilen = if text_modus { text_zeilen(gross) } else { ziffern_zeilen() };
     let breite = zeilen.iter().map(|z| zeilen_breite(z)).fold(0.0, f32::max) + 2.0 * RAHMEN_ABSTAND;
     let hoehe = zeilen.len() as f32 * (TASTE_HOEHE + TASTE_ABSTAND) - TASTE_ABSTAND + 2.0 * RAHMEN_ABSTAND;
-    let links = if text_modus { bildschirm.center().x - breite / 2.0 } else { bildschirm.right() - breite - FENSTER_RAND };
-    let links = links.max(bildschirm.left());
+    // Ziffernblock unter bzw. über dem Feld; liegt rechts ein anderes Fenster (Absteckung), bleibt er sichtbar
+    let links = match (text_modus, feld) {
+        (false, Some(f)) => f.center().x - breite / 2.0,
+        (false, None) => bildschirm.right() - breite - FENSTER_RAND,
+        (true, _) => bildschirm.center().x - breite / 2.0,
+    };
+    let links = links.min(bildschirm.right() - breite - FENSTER_RAND).max(bildschirm.left());
     let oberkante = if oben { bildschirm.top() + FENSTER_RAND } else { bildschirm.bottom() - hoehe - FENSTER_RAND };
     let rahmen = Rect::from_min_size(Pos2::new(links, oberkante), Vec2::new(breite, hoehe));
     let mut tasten = Vec::new();
@@ -201,6 +210,9 @@ impl egui::Plugin for Bildschirmtastatur {
 
     /// Tippt auf die Tastatur werden hier aus dem Eingabestrom genommen und in Text-/Tastenereignisse verwandelt.
     fn input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        if !self.aktiv && input.events.iter().any(|e| matches!(e, Event::Touch { .. })) {
+            self.aktiv = true;
+        }
         let Some(z) = self.zustaende.get_mut(&input.viewport_id) else {
             return;
         };
@@ -208,7 +220,7 @@ impl egui::Plugin for Bildschirmtastatur {
             return;
         }
         let bildschirm = input.screen_rect.unwrap_or(z.bildschirm);
-        let (rahmen, tasten) = layout(z.text_modus, z.grossbuchstaben, z.oben, bildschirm);
+        let (rahmen, tasten) = layout(z.text_modus, z.grossbuchstaben, z.oben, bildschirm, z.feld);
         let mut neue: Vec<Event> = Vec::new();
         if z.alles_markieren {
             z.alles_markieren = false;
@@ -248,6 +260,9 @@ impl egui::Plugin for Bildschirmtastatur {
     }
 
     fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+        if !self.aktiv {
+            return;
+        }
         let ctx = ui.ctx().clone();
         let bildschirm = ctx.content_rect();
         let z = self.zustaende.entry(ctx.viewport_id()).or_default();
@@ -262,7 +277,8 @@ impl egui::Plugin for Bildschirmtastatur {
                 z.fokus = Some(id);
                 z.sichtbar = true;
                 z.text_modus = ist_text_feld(id);
-                z.oben = ctx.read_response(id).is_some_and(|r| r.rect.center().y > bildschirm.center().y);
+                z.feld = ctx.read_response(id).map(|r| r.rect);
+                z.oben = z.feld.is_some_and(|r| r.center().y > bildschirm.center().y);
             }
             None => {
                 z.sichtbar = false;
@@ -273,7 +289,7 @@ impl egui::Plugin for Bildschirmtastatur {
         if !z.sichtbar {
             return;
         }
-        let (rahmen, tasten) = layout(z.text_modus, z.grossbuchstaben, z.oben, bildschirm);
+        let (rahmen, tasten) = layout(z.text_modus, z.grossbuchstaben, z.oben, bildschirm, z.feld);
         let maler = ctx.layer_painter(LayerId::new(Order::Foreground, Id::NULL));
         maler.rect(rahmen, ECKEN_RADIUS, FARBE_RAHMEN, Stroke::new(1.0, FARBE_RAND), egui::StrokeKind::Inside);
         for (nr, taste) in tasten.iter().enumerate() {
@@ -306,7 +322,7 @@ mod tests {
     fn tasten_liegen_im_fenster_und_im_rahmen() {
         for text in [false, true] {
             for oben in [false, true] {
-                let (rahmen, tasten) = layout(text, false, oben, bildschirm());
+                let (rahmen, tasten) = layout(text, false, oben, bildschirm(), None);
                 assert!(bildschirm().contains_rect(rahmen), "Rahmen außerhalb (text={text})");
                 assert!(tasten.iter().all(|t| rahmen.contains_rect(t.rect)));
             }
@@ -315,11 +331,22 @@ mod tests {
 
     #[test]
     fn ziffernblock_enthaelt_alle_ziffern() {
-        let (_, tasten) = layout(false, false, false, bildschirm());
+        let (_, tasten) = layout(false, false, false, bildschirm(), None);
         for ziffer in "0123456789.-".chars() {
             assert!(tasten.iter().any(|t| t.aktion == Aktion::Zeichen(ziffer.to_string())), "{ziffer} fehlt");
         }
         assert!(tasten.iter().any(|t| t.aktion == Aktion::Rueck));
+    }
+
+    #[test]
+    fn ziffernblock_neben_dem_feld_und_im_fenster() {
+        let feld = |x: f32| Some(Rect::from_min_size(Pos2::new(x, 10.0), Vec2::new(60.0, 24.0)));
+        let (links, _) = layout(false, false, false, bildschirm(), feld(100.0));
+        assert!(links.center().x < 400.0, "Ziffernblock nicht beim Feld: {links:?}");
+        for x in [0.0, 1250.0] {
+            let (r, _) = layout(false, false, false, bildschirm(), feld(x));
+            assert!(bildschirm().contains_rect(r), "außerhalb bei x={x}: {r:?}");
+        }
     }
 
     #[test]

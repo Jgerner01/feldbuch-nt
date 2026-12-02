@@ -42,6 +42,9 @@ const EXZ_GROSS_HINTERGRUND: Color32 = Color32::from_rgb(255, 230, 100);
 
 // ── Maße des Originals ────────────────────────────────────────────────────────
 const TOOLBAR_HOEHE: f32 = 46.0;
+/// Unterhalb dieser Leistenbreite [Punkte] werden die Felder der Werkzeugleiste schmaler; Reserve beim Umbruch.
+const TOOLBAR_VOLL_AB: f32 = 1180.0;
+const TOOLBAR_LUECKE: f32 = 16.0;
 const STATUS_HOEHE: f32 = 40.0;
 const SEITE_BREITE: f32 = 46.0;
 const KNOPF_GROESSE: f32 = 36.0;
@@ -319,6 +322,9 @@ pub struct DxfViewer {
     txt_punkt_nr: String,
     /// Die A-Taste wurde in diesem Bildaufbau gedrückt.
     mess_taste: bool,
+    /// Werkzeugleiste schmal bzw. zweizeilig (schmaler Bildschirm).
+    toolbar_kompakt: bool,
+    toolbar_zweizeilig: bool,
     /// Messquelle zwischen GNSS und Tachymeter wechseln (vor dem nächsten Bild)
     messquelle_wechseln: bool,
     /// Zwischenspeicher für Umschließungsrechtecke und Farben der DXF-Zeichnung.
@@ -407,6 +413,8 @@ impl Default for DxfViewer {
             txt_code: String::new(),
             txt_punkt_nr: String::new(),
             mess_taste: false,
+            toolbar_kompakt: false,
+            toolbar_zweizeilig: false,
             messquelle_wechseln: false,
             zeichen_cache: std::cell::RefCell::new(ZeichenCache::default()),
             bewegung_bis: None,
@@ -1094,7 +1102,7 @@ impl DxfViewer {
         // Im Auswahlmodus sind Messen, Berechnen und Import gesperrt (ausgegraut)
         let frei = !self.ist_auswahl();
         egui::Panel::top("dxf_toolbar")
-            .exact_size(TOOLBAR_HOEHE)
+            .exact_size(self.toolbar_hoehe())
             .frame(egui::Frame::new().fill(TOOLBAR_FARBE))
             .show(ui, |ui| {
                 if self.gnss.aktiv {
@@ -1156,140 +1164,185 @@ impl DxfViewer {
 
     // ── Toolbar ───────────────────────────────────────────────────────────────
 
+    /// Werkzeugleiste im Tachymeterbetrieb. Auf schmalen Bildschirmen (Toughpad, 1200 Pixel) werden die Felder
+    /// schmaler; reicht das nicht, stehen die Knöpfe links in der ersten und die Felder rechts in der zweiten Zeile.
     fn zeichne_toolbar(&mut self, ui: &mut egui::Ui, projekt: &mut Projekt, geraet: &mut Geraet) {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 0.0);
+        let breite = ui.available_width();
+        self.toolbar_kompakt = breite < TOOLBAR_VOLL_AB;
+        let zeile = Vec2::new(breite, TOOLBAR_HOEHE);
+        let (rechts, links) = if self.toolbar_zweizeilig {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 0.0);
+                let l = ui.allocate_ui_with_layout(zeile, Layout::left_to_right(Align::Center), |ui| {
+                    self.toolbar_links(ui, projekt, geraet);
+                    ui.min_rect().width()
+                });
+                let r = ui.allocate_ui_with_layout(zeile, Layout::right_to_left(Align::Center), |ui| {
+                    self.toolbar_rechts(ui, projekt, geraet);
+                    ui.min_rect().width()
+                });
+                (r.inner, l.inner)
+            })
+            .inner
+        } else {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.toolbar_rechts(ui, projekt, geraet);
+                let r = ui.min_rect().width();
+                let l = ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    self.toolbar_links(ui, projekt, geraet);
+                    ui.min_rect().width()
+                });
+                (r, l.inner)
+            })
+            .inner
+        };
+        // Der Platzbedarf hängt nicht von der Zeilenzahl ab: kein Hin- und Herspringen
+        let zwei = breite < rechts + links + TOOLBAR_LUECKE;
+        if zwei != self.toolbar_zweizeilig {
+            self.toolbar_zweizeilig = zwei;
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// Höhe der Werkzeugleiste (zweizeilig auf schmalen Bildschirmen).
+    fn toolbar_hoehe(&self) -> f32 {
+        if self.toolbar_zweizeilig && !self.gnss.aktiv { 2.0 * TOOLBAR_HOEHE } else { TOOLBAR_HOEHE }
+    }
+
+    /// Rechts nach links: Code, Nr, ZH, [eQ, eL], Messen, Trenner, IH, Trenner.
+    fn toolbar_rechts(&mut self, ui: &mut egui::Ui, projekt: &mut Projekt, geraet: &mut Geraet) {
+        let k = self.toolbar_kompakt;
+        let (code, nr, zh, exz, ih) = if k { (64.0, 56.0, 50.0, 46.0, 50.0) } else { (90.0, 80.0, 58.0, 54.0, 58.0) };
+        let abstand = if k { 3.0 } else { 8.0 };
+        ui.add_space(abstand);
+        self.toolbar_feld(ui, "Code", if k { 32.0 } else { 40.0 }, code, FeldArt::Code);
+        ui.add_space(abstand);
+        self.toolbar_feld(ui, "Nr", 22.0, nr, FeldArt::PunktNr);
+        ui.add_space(abstand);
+        self.toolbar_feld(ui, "ZH", 24.0, zh, FeldArt::Zielhoehe);
+        if self.neupunkt_modus {
+            ui.add_space(abstand);
+            self.toolbar_feld(ui, "eQ", 24.0, exz, FeldArt::ExzQuer);
+            ui.add_space(abstand);
+            self.toolbar_feld(ui, "eL", 24.0, exz, FeldArt::ExzLaengs);
+        }
+        ui.add_space(6.0);
+        if self.neupunkt_modus {
+            let uebernehmen = self.getrennt_messung.is_some();
+            let (text, tip) = if uebernehmen {
+                ("Übernehmen", "Strecke ist gemessen: Ziel anpeilen, dann Hz/V vom Gerät übernehmen")
+            } else {
+                ("► Messen", "Messung mit Tachymeter auslösen")
+            };
+            let messen = egui::Button::new(egui::RichText::new(text).strong().size(12.0).color(Color32::WHITE))
+                .fill(Color32::from_rgb(160, 60, 20))
+                .stroke(Stroke::new(1.0, Color32::from_rgb(130, 40, 10)))
+                .min_size(Vec2::new(MESSEN_KNOPF_BREITE, KNOPF_GROESSE));
+            if ui.add(messen).on_hover_text(tip).clicked() {
+                if uebernehmen {
+                    self.uebernimm_getrennte_messung(projekt, geraet);
+                } else {
+                    self.messen_geklickt(projekt, geraet);
+                }
+            }
+            ui.add_space(4.0);
+            self.zeichne_getrennt_knopf(ui);
+        } else {
+            // Stationierung: Messen ist nicht möglich, der identische Punkt wird im Plan gewählt
+            ui.add_sized(
+                [MESSEN_KNOPF_BREITE + if k { 24.0 } else { 40.0 }, KNOPF_GROESSE],
+                egui::Label::new(egui::RichText::new("Identischen Punkt
+auswählen").strong().size(11.0).color(Color32::from_rgb(255, 190, 100))),
+            );
+        }
+        ui.add_space(6.0);
+        trenner(ui);
+        ui.add_space(4.0);
+        // Instrumentenhöhe der aktiven Aufstellung (Korrektur mit Rückfrage); Standpunkt und Qualität stehen im Infofeld
+        self.toolbar_feld_mit_projekt(ui, projekt, "IH", 22.0, ih);
+        ui.add_space(6.0);
+        trenner(ui);
+    }
+
+    /// Links (feste Positionen): Neuer Stp, Kontrolle, Prisma, EDM, Laser, PDF, DXF, Modus.
+    fn toolbar_links(&mut self, ui: &mut egui::Ui, projekt: &mut Projekt, geraet: &mut Geraet) {
         let reflektorlos = geraet.reflektorlos;
         let laser_an = geraet.laser_an;
-
-        // Rechts nach links: Code, Nr, ZH, [eQ, eL], Messen, Trenner, SP, IH, Modus, Lampe, Trenner
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add_space(8.0);
-            self.toolbar_feld(ui, "Code", 40.0, 90.0, FeldArt::Code);
-            ui.add_space(8.0);
-            self.toolbar_feld(ui, "Nr", 22.0, 80.0, FeldArt::PunktNr);
-            ui.add_space(8.0);
-            self.toolbar_feld(ui, "ZH", 24.0, 58.0, FeldArt::Zielhoehe);
-            if self.neupunkt_modus {
-                ui.add_space(8.0);
-                self.toolbar_feld(ui, "eQ", 24.0, 54.0, FeldArt::ExzQuer);
-                ui.add_space(8.0);
-                self.toolbar_feld(ui, "eL", 24.0, 54.0, FeldArt::ExzLaengs);
+        ui.add_space(4.0);
+        let ctx = ui.ctx().clone();
+        let kachel = Vec2::splat(KNOPF_GROESSE);
+        // Gruppe Standpunkt: Neuer Stp, Kontrolle, Abstecken (Hauptknopf zeigt eine laufende Absteckung)
+        let abstecken_moeglich = projekt.hat_aktive_aufstellung() && (projekt.hat_gueltige_station() || self.lokales_system);
+        let abstecken_aktiv = self.absteckung.is_some();
+        let stp_haupt = zeichnen::bildknopf(ui, zeichnen::knopfbild("neuer_stp"), kachel, abstecken_aktiv.then_some(true));
+        zeichnen::ausklappmenue(&ctx, "toolbar_standpunkt", &stp_haupt, false, |ui| {
+            if zeichnen::bildknopf(ui, zeichnen::knopfbild("neuer_stp"), kachel, None).on_hover_text("Neuen Standpunkt anlegen, vorhandenen fortsetzen oder umbenennen").clicked() {
+                self.oeffne_standpunkt_dialog(projekt, geraet);
             }
-            ui.add_space(6.0);
-            if self.neupunkt_modus {
-                let uebernehmen = self.getrennt_messung.is_some();
-                let (text, tip) = if uebernehmen {
-                    ("Übernehmen", "Strecke ist gemessen: Ziel anpeilen, dann Hz/V vom Gerät übernehmen")
-                } else {
-                    ("► Messen", "Messung mit Tachymeter auslösen")
-                };
-                let messen = egui::Button::new(egui::RichText::new(text).strong().size(12.0).color(Color32::WHITE))
-                    .fill(Color32::from_rgb(160, 60, 20))
-                    .stroke(Stroke::new(1.0, Color32::from_rgb(130, 40, 10)))
-                    .min_size(Vec2::new(MESSEN_KNOPF_BREITE, KNOPF_GROESSE));
-                if ui.add(messen).on_hover_text(tip).clicked() {
-                    if uebernehmen {
-                        self.uebernimm_getrennte_messung(projekt, geraet);
-                    } else {
-                        self.messen_geklickt(projekt, geraet);
-                    }
-                }
-                ui.add_space(4.0);
-                self.zeichne_getrennt_knopf(ui);
-            } else {
-                // Stationierung: Messen ist nicht möglich, der identische Punkt wird im Plan gewählt
-                ui.add_sized(
-                    [MESSEN_KNOPF_BREITE + 40.0, KNOPF_GROESSE],
-                    egui::Label::new(egui::RichText::new("Identischen Punkt
-auswählen").strong().size(11.0).color(Color32::from_rgb(255, 190, 100))),
-                );
+            let kontrolle_moeglich = projekt.hat_gueltige_station() && !self.lokales_system;
+            if ui
+                .add_enabled_ui(kontrolle_moeglich, |ui| zeichnen::bildknopf(ui, zeichnen::knopfbild("kontrolle"), kachel, None))
+                .inner
+                .on_hover_text("Orientierungskontrolle: einen Anschlusspunkt anzielen und messen")
+                .on_disabled_hover_text("Erst nach einer gültigen Stationierung möglich")
+                .clicked()
+            {
+                self.oeffne_kontrolle(projekt);
             }
-            ui.add_space(6.0);
-            trenner(ui);
-            ui.add_space(4.0);
-            // Instrumentenhöhe der aktiven Aufstellung (Korrektur mit Rückfrage); Standpunkt und Qualität stehen im Infofeld
-            self.toolbar_feld_mit_projekt(ui, projekt, "IH", 22.0, 58.0);
-            ui.add_space(6.0);
-            trenner(ui);
-
-            // Links (feste Positionen): Neuer Stp, Kontrolle, Prisma, EDM, Laser, PDF, DXF, Modus
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.add_space(4.0);
-                let ctx = ui.ctx().clone();
-                let kachel = Vec2::splat(KNOPF_GROESSE);
-                // Gruppe Standpunkt: Neuer Stp, Kontrolle, Abstecken (Hauptknopf zeigt eine laufende Absteckung)
-                let abstecken_moeglich = projekt.hat_aktive_aufstellung() && (projekt.hat_gueltige_station() || self.lokales_system);
-                let abstecken_aktiv = self.absteckung.is_some();
-                let stp_haupt = zeichnen::bildknopf(ui, zeichnen::knopfbild("neuer_stp"), kachel, abstecken_aktiv.then_some(true));
-                zeichnen::ausklappmenue(&ctx, "toolbar_standpunkt", &stp_haupt, false, |ui| {
-                    if zeichnen::bildknopf(ui, zeichnen::knopfbild("neuer_stp"), kachel, None).on_hover_text("Neuen Standpunkt anlegen, vorhandenen fortsetzen oder umbenennen").clicked() {
-                        self.oeffne_standpunkt_dialog(projekt, geraet);
-                    }
-                    let kontrolle_moeglich = projekt.hat_gueltige_station() && !self.lokales_system;
-                    if ui
-                        .add_enabled_ui(kontrolle_moeglich, |ui| zeichnen::bildknopf(ui, zeichnen::knopfbild("kontrolle"), kachel, None))
-                        .inner
-                        .on_hover_text("Orientierungskontrolle: einen Anschlusspunkt anzielen und messen")
-                        .on_disabled_hover_text("Erst nach einer gültigen Stationierung möglich")
-                        .clicked()
-                    {
-                        self.oeffne_kontrolle(projekt);
-                    }
-                    if ui
-                        .add_enabled_ui(abstecken_moeglich || abstecken_aktiv, |ui| zeichnen::bildknopf(ui, zeichnen::knopfbild("abstecken"), kachel, abstecken_aktiv.then_some(true)))
-                        .inner
-                        .on_hover_text(if abstecken_aktiv { "Absteckung beenden (Protokoll wird geschrieben)" } else { "Punktabsteckung: Zielpunkt im Plan antippen" })
-                        .on_disabled_hover_text("Erst nach einer gültigen Stationierung möglich")
-                        .clicked()
-                    {
-                        self.absteckung_umschalten(projekt);
-                    }
-                });
-                ui.add_space(6.0);
-                // Gruppe Messgerät: Prismenkonstante, Reflektor/Reflektorlos, Laserpointer (Hauptknopf zeigt Ziel und Laser)
-                let edm_bild = if reflektorlos { "edm_rl" } else { "edm_prisma" };
-                let edm_tip = if reflektorlos { "EDM: Reflektorlos – Klick → Prisma" } else { "EDM: Prisma – Klick → Reflektorlos" };
-                let laser_tip = if laser_an { "Laserpointer AN – Klick zum Ausschalten" } else { "Laserpointer AUS – Klick zum Einschalten" };
-                let haupt = zeichnen::bildknopf(ui, zeichnen::knopfbild(edm_bild), kachel, laser_an.then_some(true));
-                zeichnen::ausklappmenue(&ctx, "toolbar_geraet", &haupt, false, |ui| {
-                    if zeichnen::bildknopf(ui, zeichnen::knopfbild("prisma"), kachel, None).on_hover_text("Prismenkonstante").clicked() {
-                        self.oeffne_prisma_dialog(projekt);
-                    }
-                    if zeichnen::bildknopf(ui, zeichnen::knopfbild(edm_bild), kachel, None).on_hover_text(edm_tip).clicked() {
-                        if let Err(fehler) = geraet.starte_ziel_umschaltung() {
-                            self.status = fehler;
-                        }
-                    }
-                    if zeichnen::bildknopf(ui, zeichnen::knopfbild("laser"), kachel, Some(laser_an)).on_hover_text(laser_tip).clicked() {
-                        if let Err(fehler) = geraet.starte_laser_umschaltung() {
-                            self.status = fehler;
-                        }
-                    }
-                });
-                // Gruppe Ausgabe: PDF-Ausschnitt, DXF-Export
-                let pdf_aktiv = self.pdf_mitte.is_some();
-                let pdf_tip = if pdf_aktiv { "PDF-Ausschnitt AN – Klick zum Ausschalten" } else { "PDF-Ausschnitt AUS – Klick zum Einschalten" };
-                let ausgabe = zeichnen::bildknopf(ui, zeichnen::knopfbild("pdf"), kachel, pdf_aktiv.then_some(true));
-                zeichnen::ausklappmenue(&ctx, "toolbar_ausgabe", &ausgabe, false, |ui| {
-                    if zeichnen::bildknopf(ui, zeichnen::knopfbild("pdf"), kachel, Some(pdf_aktiv).filter(|a| *a)).on_hover_text(pdf_tip).clicked() {
-                        self.pdf_mitte = if pdf_aktiv { None } else { Some(self.mitte) };
-                        self.pdf_ziehen = false;
-                    }
-                    if zeichnen::bildknopf(ui, zeichnen::knopfbild("dxf_export"), kachel, None).on_hover_text("Als DXF exportieren").clicked() {
-                        self.oeffne_export_dialog(projekt);
-                    }
-                });
-                ui.add_space(MODUS_KNOPF_ABSTAND);
-                self.zeichne_modus_knopf(ui);
-                // GNSS und Tachymeter kombinieren: Messquelle wechseln, ohne die GNSS-Sitzung zu beenden (GNSS.md 12.5)
-                if crate::gnss::kern::settings::Settings::path().exists() {
-                    ui.add_space(6.0);
-                    if gnss::textknopf(ui, "→ GNSS", false).on_hover_text("Messquelle auf GNSS umschalten (die Tachymeterverbindung bleibt bestehen)").clicked() {
-                        self.messquelle_wechseln = true;
-                    }
-                }
-            });
+            if ui
+                .add_enabled_ui(abstecken_moeglich || abstecken_aktiv, |ui| zeichnen::bildknopf(ui, zeichnen::knopfbild("abstecken"), kachel, abstecken_aktiv.then_some(true)))
+                .inner
+                .on_hover_text(if abstecken_aktiv { "Absteckung beenden (Protokoll wird geschrieben)" } else { "Punktabsteckung: Zielpunkt im Plan antippen" })
+                .on_disabled_hover_text("Erst nach einer gültigen Stationierung möglich")
+                .clicked()
+            {
+                self.absteckung_umschalten(projekt);
+            }
         });
+        ui.add_space(6.0);
+        // Gruppe Messgerät: Prismenkonstante, Reflektor/Reflektorlos, Laserpointer (Hauptknopf zeigt Ziel und Laser)
+        let edm_bild = if reflektorlos { "edm_rl" } else { "edm_prisma" };
+        let edm_tip = if reflektorlos { "EDM: Reflektorlos – Klick → Prisma" } else { "EDM: Prisma – Klick → Reflektorlos" };
+        let laser_tip = if laser_an { "Laserpointer AN – Klick zum Ausschalten" } else { "Laserpointer AUS – Klick zum Einschalten" };
+        let haupt = zeichnen::bildknopf(ui, zeichnen::knopfbild(edm_bild), kachel, laser_an.then_some(true));
+        zeichnen::ausklappmenue(&ctx, "toolbar_geraet", &haupt, false, |ui| {
+            if zeichnen::bildknopf(ui, zeichnen::knopfbild("prisma"), kachel, None).on_hover_text("Prismenkonstante").clicked() {
+                self.oeffne_prisma_dialog(projekt);
+            }
+            if zeichnen::bildknopf(ui, zeichnen::knopfbild(edm_bild), kachel, None).on_hover_text(edm_tip).clicked() {
+                if let Err(fehler) = geraet.starte_ziel_umschaltung() {
+                    self.status = fehler;
+                }
+            }
+            if zeichnen::bildknopf(ui, zeichnen::knopfbild("laser"), kachel, Some(laser_an)).on_hover_text(laser_tip).clicked() {
+                if let Err(fehler) = geraet.starte_laser_umschaltung() {
+                    self.status = fehler;
+                }
+            }
+        });
+        // Gruppe Ausgabe: PDF-Ausschnitt, DXF-Export
+        let pdf_aktiv = self.pdf_mitte.is_some();
+        let pdf_tip = if pdf_aktiv { "PDF-Ausschnitt AN – Klick zum Ausschalten" } else { "PDF-Ausschnitt AUS – Klick zum Einschalten" };
+        let ausgabe = zeichnen::bildknopf(ui, zeichnen::knopfbild("pdf"), kachel, pdf_aktiv.then_some(true));
+        zeichnen::ausklappmenue(&ctx, "toolbar_ausgabe", &ausgabe, false, |ui| {
+            if zeichnen::bildknopf(ui, zeichnen::knopfbild("pdf"), kachel, Some(pdf_aktiv).filter(|a| *a)).on_hover_text(pdf_tip).clicked() {
+                self.pdf_mitte = if pdf_aktiv { None } else { Some(self.mitte) };
+                self.pdf_ziehen = false;
+            }
+            if zeichnen::bildknopf(ui, zeichnen::knopfbild("dxf_export"), kachel, None).on_hover_text("Als DXF exportieren").clicked() {
+                self.oeffne_export_dialog(projekt);
+            }
+        });
+        ui.add_space(MODUS_KNOPF_ABSTAND);
+        self.zeichne_modus_knopf(ui);
+        // GNSS und Tachymeter kombinieren: Messquelle wechseln, ohne die GNSS-Sitzung zu beenden (GNSS.md 12.5)
+        if crate::gnss::kern::settings::Settings::path().exists() {
+            ui.add_space(6.0);
+            if gnss::textknopf(ui, "→ GNSS", false).on_hover_text("Messquelle auf GNSS umschalten (die Tachymeterverbindung bleibt bestehen)").clicked() {
+                self.messquelle_wechseln = true;
+            }
+        }
     }
 
     /// Umschalter für die getrennte Messung (grün: Hz, V und Strecke zusammen; orange: Strecke getrennt von Hz/V).
@@ -1320,7 +1373,7 @@ Stationierung", Color32::from_rgb(42, 130, 65), Color32::from_rgb(28, 100, 45), 
         let knopf = egui::Button::new(egui::RichText::new(text).strong().size(11.0).color(Color32::WHITE))
             .fill(fill)
             .stroke(Stroke::new(1.0, rand))
-            .min_size(Vec2::new(MODUS_KNOPF_BREITE, KNOPF_GROESSE));
+            .min_size(Vec2::new(if self.toolbar_kompakt { MODUS_KNOPF_BREITE - 14.0 } else { MODUS_KNOPF_BREITE }, KNOPF_GROESSE));
         if ui.add(knopf).on_hover_text(tip).clicked() {
             self.neupunkt_modus = !self.neupunkt_modus;
             self.aktualisiere_modus();
