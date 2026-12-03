@@ -11,8 +11,6 @@ use crate::daten::einstellungen::Einstellungen;
 use crate::grundlagen::datei_speicher;
 use crate::grundlagen::format::{f, parse_zahl};
 
-/// Trennzeichen.
-const TRENNER: char = ';';
 /// Spalten der Datei.
 pub const SPALTEN: [&str; 22] = [
     "PunktNr", "Code", "R", "H", "Hoehe", "E_UTM", "N_UTM", "h_ell", "H_Bezug", "sR_mm", "sH_mm", "sHoehe_mm", "Epochen", "Dauer_s",
@@ -131,10 +129,11 @@ pub fn lese(pfad: &Path) -> io::Result<Vec<GnssPunkt>> {
     let Some(kopf) = zeilen.next() else {
         return Ok(Vec::new());
     };
-    let spalten = csv_basis::felder(kopf, TRENNER)?;
+    let trenner = csv_basis::trenner(kopf);
+    let spalten = csv_basis::felder(kopf, trenner)?;
     let mut punkte = Vec::new();
     for z in zeilen {
-        if let Some(p) = GnssPunkt::aus_felder(&spalten, &csv_basis::felder(z, TRENNER)?) {
+        if let Some(p) = GnssPunkt::aus_felder(&spalten, &csv_basis::felder(z, trenner)?) {
             punkte.push(p);
         }
     }
@@ -143,9 +142,10 @@ pub fn lese(pfad: &Path) -> io::Result<Vec<GnssPunkt>> {
 
 /// Schreibt alle Punkte (ersetzt die Datei).
 pub fn schreibe(pfad: &Path, punkte: &[GnssPunkt]) -> io::Result<()> {
-    let mut text = format!("{}\r\n", csv_basis::zeile(SPALTEN, TRENNER));
+    let trenner = csv_basis::ausgabe_trenner();
+    let mut text = format!("{}\r\n", csv_basis::zeile(SPALTEN, trenner));
     for p in punkte {
-        text.push_str(&csv_basis::zeile(p.felder(), TRENNER));
+        text.push_str(&csv_basis::zeile(p.felder(), trenner));
         text.push_str("\r\n");
     }
     datei_speicher::schreibe_text(pfad, &text)

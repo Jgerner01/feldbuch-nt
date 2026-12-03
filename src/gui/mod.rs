@@ -109,6 +109,29 @@ const FENSTER_MIN: [f32; 2] = [760.0, 480.0];
 /// Kennung des GNSS-Fensters (Viewport und Merker der Startgröße).
 const KENNUNG_GNSS: &str = "gnss_vermessung";
 
+/// Breite der Scrollbalken in Punkten (mit dem Finger am Toughpad greifbar).
+const SCROLLBALKEN_BREITE: f32 = 14.0;
+/// Deckkraft von Spur und Griff, solange der Balken nicht berührt wird (egui blendet sie sonst ganz aus).
+const SCROLLBALKEN_SPUR_RUHE: f32 = 0.35;
+const SCROLLBALKEN_GRIFF_RUHE: f32 = 0.7;
+
+/// Scrollbalken in allen Fenstern fest und sichtbar statt schwebend und erst beim Überfahren eingeblendet.
+pub fn stelle_scrollbalken_ein(ctx: &egui::Context) {
+    ctx.all_styles_mut(|s| {
+        let mut b = egui::style::ScrollStyle::solid();
+        b.bar_width = SCROLLBALKEN_BREITE;
+        b.dormant_background_opacity = SCROLLBALKEN_SPUR_RUHE;
+        b.dormant_handle_opacity = SCROLLBALKEN_GRIFF_RUHE;
+        s.spacing.scroll = b;
+    });
+}
+
+/// Scrollbarer Inhalt eines Fensters: der Inhalt bekommt die sichtbare Fläche; ist er größer (kleiner Bildschirm),
+/// lässt er sich mit den seitlichen bzw. unteren Scrollbalken verschieben.
+pub fn scrollbar(ui: &mut egui::Ui, kennung: &str, inhalt: impl FnOnce(&mut egui::Ui)) {
+    egui::ScrollArea::both().id_salt(("fenster_scroll", kennung)).auto_shrink(false).show(ui, inhalt);
+}
+
 /// Zeigt ein Modul als eigenes Fenster. `inhalt` liefert `true`, wenn das Modul sich selbst schließen will.
 /// Der Rückgabewert ist `false`, wenn das Fenster geschlossen wurde.
 fn zeige_fenster(
@@ -127,9 +150,11 @@ fn zeige_fenster(
     ctx.show_viewport_immediate(id, builder, |ui, _klasse| {
         maximiere_einmal_auf_kleinem_bildschirm(ui.ctx(), kennung);
         egui::CentralPanel::default().show(ui, |ui| {
-            if inhalt(ui) {
-                offen = false;
-            }
+            scrollbar(ui, kennung, |ui| {
+                if inhalt(ui) {
+                    offen = false;
+                }
+            });
         });
         if ui.ctx().input(|i| i.viewport().close_requested()) {
             offen = false;
@@ -411,7 +436,7 @@ impl FeldbuchApp {
             return;
         }
         let mut antwort = None;
-        egui::Window::new("Programm beenden?")
+        egui::Window::new("Programm beenden?").vscroll(true)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -584,7 +609,7 @@ impl FeldbuchApp {
             return;
         }
         let mut schliessen = false;
-        egui::Window::new("Hinweis")
+        egui::Window::new("Hinweis").vscroll(true)
             .collapsible(false)
             .resizable(true)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)

@@ -22,7 +22,8 @@ use crate::tachymeter::messung::{MessungsEdmModus, TachymeterMessung};
 
 /// Formatversion des Protokolls.
 const FORMATVERSION: &str = "1";
-/// Trennzeichen.
+/// Trennzeichen der Protokolle vor dem einstellbaren Trennzeichen (Tests).
+#[cfg(test)]
 const TRENNER: char = ';';
 /// Kompensator-Messbereich TPS1200: ±10' ≈ ±185 mgon.
 const KOMP_MAX_MGON: f64 = 200.0;
@@ -500,6 +501,8 @@ struct Zustand {
     lfd: HashMap<PathBuf, u64>,
     /// Hat die vorhandene Datei die Spalte LOCK? (Projekte vor der Zielverfolgung haben sie nicht.)
     mit_lock: HashMap<PathBuf, bool>,
+    /// Trennzeichen je Datei (an eine vorhandene Datei wird mit ihrem Trennzeichen angehängt).
+    trenner: HashMap<PathBuf, char>,
     /// Ziel für Einträge ohne Projektzugriff (Gerät, Datenmanager): (Pfad, Projektname).
     aktiv: Option<(PathBuf, String)>,
     /// Schreibfehler zur Anzeige in der Oberfläche.
@@ -508,7 +511,7 @@ struct Zustand {
 
 fn zustand() -> &'static Mutex<Zustand> {
     static Z: OnceLock<Mutex<Zustand>> = OnceLock::new();
-    Z.get_or_init(|| Mutex::new(Zustand { lfd: HashMap::new(), mit_lock: HashMap::new(), aktiv: None, fehler: Vec::new() }))
+    Z.get_or_init(|| Mutex::new(Zustand { lfd: HashMap::new(), mit_lock: HashMap::new(), trenner: HashMap::new(), aktiv: None, fehler: Vec::new() }))
 }
 
 /// Setzt das Projekt für `schreibe_aktiv` (beim Laden eines Projekts).
@@ -523,19 +526,25 @@ pub fn hole_fehler() -> Vec<String> {
     zustand().lock().map(|mut z| std::mem::take(&mut z.fehler)).unwrap_or_default()
 }
 
-fn kopf(projekt: &str) -> String {
+fn kopf(projekt: &str, trenner: char) -> String {
     format!(
         "# Messprotokoll: {projekt}\r\n# Formatversion: {FORMATVERSION}\r\n\
          # Nur anhaengen, nie ueberschreiben. Korrekturen, Nummernaenderungen und Loeschungen verweisen ueber Bezug auf LfdNr.\r\n{}\r\n",
-        csv_basis::zeile(SPALTEN, TRENNER)
+        csv_basis::zeile(SPALTEN, trenner)
     )
 }
 
-/// Enthält die Spaltenzeile der Datei die Spalte LOCK?
-fn kopf_hat_lock(pfad: &Path) -> io::Result<bool> {
+/// Spaltenzeile der Datei: enthält sie die Spalte LOCK, und welches Trennzeichen hat sie?
+fn kopf_der_datei(pfad: &Path) -> io::Result<(bool, char)> {
     let text = fs::read_to_string(pfad)?;
-    let kopf = text.lines().map(str::trim).find(|z| !z.is_empty() && !z.trim_start_matches('\u{feff}').starts_with('#'));
-    Ok(kopf.is_none_or(|k| k.split(TRENNER).any(|s| s.trim().trim_matches('"') == "LOCK")))
+    let kopf = text.lines().map(|z| z.trim_start_matches('\u{feff}')).find(|z| !z.trim().is_empty() && !z.trim_start().starts_with('#'));
+    Ok(match kopf {
+        None => (true, csv_basis::ausgabe_trenner()),
+        Some(k) => {
+            let trenner = csv_basis::trenner(k);
+            (csv_basis::felder(k, trenner).is_ok_and(|f| f.iter().any(|s| s == "LOCK")), trenner)
+        }
+    })
 }
 
 /// Hängt einen Eintrag an; vergibt die laufende Nummer (und die Zeit, wenn leer). Liefert die LfdNr.
@@ -550,15 +559,16 @@ pub fn schreibe_in(pfad: &Path, projekt: &str, mut eintrag: Eintrag) -> io::Resu
     if let Some(ordner) = pfad.parent() {
         fs::create_dir_all(ordner)?;
     }
-    let mit_lock = match (vorhanden, z.mit_lock.get(pfad)) {
-        (false, _) => true,
-        (true, Some(b)) => *b,
-        (true, None) => kopf_hat_lock(pfad)?,
+    let (mit_lock, trenner) = match (vorhanden, z.mit_lock.get(pfad), z.trenner.get(pfad)) {
+        (false, _, _) => (true, csv_basis::ausgabe_trenner()),
+        (true, Some(b), Some(t)) => (*b, *t),
+        (true, _, _) => kopf_der_datei(pfad)?,
     };
     z.mit_lock.insert(pfad.to_path_buf(), mit_lock);
+    z.trenner.insert(pfad.to_path_buf(), trenner);
     let mut datei = OpenOptions::new().create(true).append(true).open(pfad)?;
     if !vorhanden {
-        datei.write_all(kopf(projekt).as_bytes())?;
+        datei.write_all(kopf(projekt, trenner).as_bytes())?;
     }
     eintrag.lfd_nr = letzte + 1;
     if eintrag.zeit.is_empty() {
@@ -572,7 +582,7 @@ pub fn schreibe_in(pfad: &Path, projekt: &str, mut eintrag: Eintrag) -> io::Resu
     if !mit_lock {
         felder.pop();
     }
-    datei.write_all(format!("{}\r\n", csv_basis::zeile(felder, TRENNER)).as_bytes())?;
+    datei.write_all(format!("{}\r\n", csv_basis::zeile(felder, trenner)).as_bytes())?;
     z.lfd.insert(pfad.to_path_buf(), eintrag.lfd_nr);
     Ok(eintrag.lfd_nr)
 }
@@ -612,13 +622,17 @@ pub fn protokolliere_aktiv(eintrag: Eintrag) -> Option<u64> {
 pub fn lese(pfad: &Path) -> io::Result<Vec<Eintrag>> {
     let text = fs::read_to_string(pfad)?;
     let mut index: Option<HashMap<String, usize>> = None;
+    let mut trenner = csv_basis::STANDARD_TRENNER;
     let mut aus = Vec::new();
     for (nr, satz) in csv_basis::saetze(&text)? {
-        let s = satz.trim();
-        if s.is_empty() || s.starts_with('#') {
+        let s = satz.trim_matches(['\r', '\n']);
+        if s.trim().is_empty() || s.trim_start().starts_with('#') {
             continue;
         }
-        let werte = csv_basis::felder(s, TRENNER).map_err(|e| csv_basis::fehler(format!("Messprotokoll Zeile {nr}: {e}")))?;
+        if index.is_none() {
+            trenner = csv_basis::trenner(s);
+        }
+        let werte = csv_basis::felder(s, trenner).map_err(|e| csv_basis::fehler(format!("Messprotokoll Zeile {nr}: {e}")))?;
         match &index {
             None => index = Some(werte.iter().enumerate().map(|(i, n)| (n.clone(), i)).collect()),
             Some(idx) => aus.push(Eintrag::aus_felder(idx, &werte)),

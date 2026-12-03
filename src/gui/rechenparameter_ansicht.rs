@@ -4,9 +4,10 @@
 
 use eframe::egui;
 
+use crate::daten::csv_basis;
 use crate::daten::projekt::Projekt;
 use crate::gui::bildschirmtastatur;
-use crate::daten::rechenparameter::{DXF_GROESSE_BEREICH_MM, DXF_MASSSTAB_BEREICH, GnssParameter, RobotikParameter};
+use crate::daten::rechenparameter::{CsvTrenner, DXF_GROESSE_BEREICH_MM, DXF_MASSSTAB_BEREICH, GnssParameter, RobotikParameter};
 use crate::gnss::einpassung::{EinpassMethode, GnssBezug, HoehenEinpassung};
 use crate::rechnen::polar::MassstabModus;
 
@@ -17,6 +18,8 @@ const SCHRITT: f64 = 0.1;
 #[derive(Default)]
 pub struct RechenparameterAnsicht {
     status: String,
+    /// Eingabefeld des eigenen CSV-Trennzeichens (auch während der Eingabe leer oder ungültig).
+    csv_zeichen: Option<String>,
 }
 
 impl RechenparameterAnsicht {
@@ -25,7 +28,12 @@ impl RechenparameterAnsicht {
         let p = &mut projekt.rechenparameter.params;
 
         let hoehe = (ui.available_height() - 72.0).max(80.0);
-        egui::ScrollArea::vertical().id_salt("rechenparameter_bereiche").max_height(hoehe).show(ui, |ui| {
+        // Seitlicher Scrollbalken immer sichtbar (auch am Toughpad ohne Maus)
+        egui::ScrollArea::vertical()
+            .id_salt("rechenparameter_bereiche")
+            .max_height(hoehe)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+            .show(ui, |ui| {
         ui.columns(3, |spalten| {
             {
                 let ui = &mut spalten[0];
@@ -72,6 +80,7 @@ impl RechenparameterAnsicht {
                     bildschirmtastatur::text_feld(&ui.text_edit_singleline(&mut p.polar_massstab_quelle));
                     ui.end_row();
                 });
+                csv_bereich(ui, &mut p.csv_trenner, &mut self.csv_zeichen);
             }
             {
                 let ui = &mut spalten[1];
@@ -154,6 +163,8 @@ impl RechenparameterAnsicht {
         ui.label("PDF-Ausschnitt im DXF-Viewer einschalten. Mindestgrößen gelten auf dem Papier.");
         });
 
+        // Das Trennzeichen gilt sofort für alle danach geschriebenen CSV-Dateien
+        projekt.rechenparameter.wende_an();
         ui.add_space(8.0);
         if ui.button("Speichern").clicked() {
             self.status = match projekt.rechenparameter.speichern() {
@@ -184,6 +195,38 @@ fn bereich(ui: &mut egui::Ui, titel: &str, farbe: egui::Color32, inhalt: impl Fn
             egui::Grid::new(titel).num_columns(2).spacing([12.0, 6.0]).show(ui, inhalt);
         });
     ui.add_space(8.0);
+}
+
+/// Trennzeichen der geschriebenen CSV-Dateien: eigenes Zeichen, Leerzeichen oder Tab.
+fn csv_bereich(ui: &mut egui::Ui, trenner: &mut CsvTrenner, eingabe: &mut Option<String>) {
+    bereich(ui, "CSV-Dateien", egui::Color32::from_rgb(90, 90, 90), |ui| {
+        ui.label("Trennzeichen");
+        ui.horizontal(|ui| {
+            let eigenes = match *trenner {
+                CsvTrenner::Zeichen(_) => *trenner,
+                _ => CsvTrenner::default(),
+            };
+            ui.radio_value(trenner, eigenes, "Zeichen");
+            if let CsvTrenner::Zeichen(c) = *trenner {
+                let text = eingabe.get_or_insert_with(|| c.to_string());
+                let feld = ui.add(egui::TextEdit::singleline(text).desired_width(28.0).char_limit(1).font(egui::TextStyle::Monospace));
+                bildschirmtastatur::text_feld(&feld);
+                // Übernommen wird nur ein zulässiges Zeichen; sonst bleibt das bisherige
+                match text.chars().next() {
+                    Some(neu) if csv_basis::trenner_zulaessig(neu) && !neu.is_whitespace() => *trenner = CsvTrenner::Zeichen(neu),
+                    _ if !feld.has_focus() => *text = trenner.zeichen().to_string(),
+                    _ => {}
+                }
+            } else {
+                *eingabe = None;
+            }
+            ui.radio_value(trenner, CsvTrenner::Leerzeichen, "Leerzeichen");
+            ui.radio_value(trenner, CsvTrenner::Tab, "Tab");
+        })
+        .response
+        .on_hover_text("Gilt für neu geschriebene CSV-Dateien. An vorhandene Dateien wird mit deren Trennzeichen angehängt. Beim Lesen wird das Trennzeichen erkannt.");
+        ui.end_row();
+    });
 }
 
 /// Vorgaben der GNSS-Messung: Koordinatenbezug, Einpassung, Kontrollen, Absteckung.

@@ -8,6 +8,7 @@
 use crate::gnss::kern::geo::{Geographic, geo_to_utm};
 use crate::gnss::kern::height::HeightModel;
 use crate::gnss::kern::nmea::{FixQuality, Gga, Gst};
+use crate::daten::csv_basis;
 use anyhow::Result;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -126,29 +127,30 @@ pub fn evaluate(pnr: &str, ep: &[Epoch], rejected: usize, hm: &HeightModel) -> P
     }
 }
 
-const HEADER: &str = "PNr;Ost;Nord;h_ell;H_DHHN2016;sE;sN;sH;Epochen;verworfen;Zeit";
+const HEADER: [&str; 11] = ["PNr", "Ost", "Nord", "h_ell", "H_DHHN2016", "sE", "sN", "sH", "Epochen", "verworfen", "Zeit"];
 
+/// Hängt ein Ergebnis an (an eine vorhandene Datei mit deren Trennzeichen, sonst mit dem eingestellten).
 pub fn append_csv(path: &Path, r: &PointResult) -> Result<()> {
     let new = !path.exists();
+    let sep = csv_basis::trenner_der_datei(path, |z| !z.trim().is_empty());
     let mut f = OpenOptions::new().create(true).append(true).open(path)?;
     if new {
-        writeln!(f, "{HEADER}")?;
+        writeln!(f, "{}", csv_basis::zeile(HEADER, sep))?;
     }
-    writeln!(
-        f,
-        "{};{:.3};{:.3};{:.3};{};{:.4};{:.4};{:.4};{};{};{}",
-        r.pnr,
-        r.east,
-        r.north,
-        r.h_ell,
+    let row = [
+        r.pnr.clone(),
+        format!("{:.3}", r.east),
+        format!("{:.3}", r.north),
+        format!("{:.3}", r.h_ell),
         r.h_dhhn.map(|h| format!("{h:.3}")).unwrap_or_default(),
-        r.sd_e,
-        r.sd_n,
-        r.sd_h,
-        r.n,
-        r.rejected,
-        r.timestamp
-    )?;
+        format!("{:.4}", r.sd_e),
+        format!("{:.4}", r.sd_n),
+        format!("{:.4}", r.sd_h),
+        r.n.to_string(),
+        r.rejected.to_string(),
+        r.timestamp.clone(),
+    ];
+    writeln!(f, "{}", csv_basis::zeile(row, sep))?;
     Ok(())
 }
 

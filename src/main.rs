@@ -68,6 +68,7 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             egui_extras::install_image_loaders(&cc.egui_ctx);
             gui::bildschirmtastatur::installiere(&cc.egui_ctx);
+            gui::stelle_scrollbalken_ein(&cc.egui_ctx);
             Ok(Box::new(gui::FeldbuchApp::neu()))
         }),
     )

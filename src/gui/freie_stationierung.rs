@@ -544,7 +544,7 @@ impl FreieStationierungAnsicht {
             return;
         };
         let mut antwort = None;
-        egui::Window::new("Stationierung übernehmen?").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+        egui::Window::new("Stationierung übernehmen?").vscroll(true).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
             antwort = stationierungs_hinweis::zeichne(ui, &frage.standpunkt, frage.warnung.as_deref(), frage.aenderung.as_ref());
         });
         match antwort {
@@ -751,7 +751,7 @@ impl FreieStationierungAnsicht {
         };
         let alt = projekt.station.instrumenten_hoehe;
         let mut antwort = None;
-        egui::Window::new("Instrumentenhöhe korrigieren").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+        egui::Window::new("Instrumentenhöhe korrigieren").vscroll(true).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
             ui.label(format!(
                 "Instrumentenhöhe für {} von {} m auf {} m korrigieren?\n\nDie Aufstellung bleibt dieselbe. {}\n\nWurde das Instrument neu aufgebaut, bitte stattdessen „Neuer Stp“ wählen.",
                 projekt.station.standpunkt_nr,
@@ -796,7 +796,7 @@ impl FreieStationierungAnsicht {
         let aktiv = projekt.hat_aktive_aufstellung();
         let name = frage.pfad.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let mut antwort = None;
-        egui::Window::new("Standpunkt der CSV-Datei").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+        egui::Window::new("Standpunkt der CSV-Datei").vscroll(true).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
             if aktiv {
                 ui.label(format!(
                     "Die Datei {name} gehört zu Standpunkt {}.\nAktiv ist die Aufstellung {}.\n\nWie sollen die Anschlussmessungen verwendet werden?",
@@ -1052,7 +1052,7 @@ impl FreieStationierungAnsicht {
             return;
         };
         let mut ok = false;
-        egui::Window::new(titel).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+        egui::Window::new(titel).vscroll(true).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
             ui.label(text);
             ui.add_space(6.0);
             ok = ui.button("OK").clicked();
@@ -1195,7 +1195,7 @@ impl ErgebnisDialog {
     fn zeige(&mut self, ctx: &egui::Context, projekt: &mut Projekt) -> bool {
         let mut schliessen = false;
         let mut neu_rechnen = false;
-        egui::Window::new("Ergebnis – Freie Stationierung").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+        egui::Window::new("Ergebnis – Freie Stationierung").vscroll(true).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
             ui.set_width(DIALOG_BREITE);
             ui.label(RichText::new("Freie Stationierung  –  Ergebnis").strong().size(SCHRIFT_TITEL));
             ui.separator();

@@ -61,7 +61,7 @@ impl DxfViewer {
             text_mm: parse_zahl(&text).unwrap_or(standard.text_mm).clamp(GROESSE_BEREICH_MM.0, GROESSE_BEREICH_MM.1),
         };
         let mut aktion: Option<bool> = None;
-        egui::Window::new("DXF-Export").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+        egui::Window::new("DXF-Export").vscroll(true).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
             ui.label("Alle Punkte (berechnet, eingelesen, gemessen) werden als DXF-Datei geschrieben.");
             egui::Grid::new("dxf_export_felder").num_columns(3).show(ui, |ui| {
                 ui.label("Maßstab 1 :");

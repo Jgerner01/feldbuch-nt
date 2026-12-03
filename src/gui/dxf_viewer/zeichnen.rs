@@ -630,8 +630,11 @@ impl DxfViewer {
         let (x, y, z) = (f(r, 3), f(h, 3), f(hoehe, 3));
         let kor_zeile = format!("{nr:<8}{x:>16}{y:>16}{z:>10}    {code}\n");
         OpenOptions::new().create(true).append(true).open(kor)?.write_all(kor_zeile.as_bytes())?;
-        let csv_zeile = format!("{}\r\n", crate::daten::csv_basis::zeile([nr, &f(r, 4), &f(h, 4), &f(hoehe, 4), code], ';'));
-        OpenOptions::new().create(true).append(true).open(kor_csv_pfad(kor))?.write_all(csv_zeile.as_bytes())
+        // Angehängt wird mit dem Trennzeichen der Datei (sie kann vor einer Umstellung angelegt worden sein)
+        let csv_pfad = kor_csv_pfad(kor);
+        let trenner = crate::daten::csv_basis::trenner_der_datei(&csv_pfad, |z| z.to_lowercase().contains("punktnr"));
+        let csv_zeile = format!("{}\r\n", crate::daten::csv_basis::zeile([nr, &f(r, 4), &f(h, 4), &f(hoehe, 4), code], trenner));
+        OpenOptions::new().create(true).append(true).open(csv_pfad)?.write_all(csv_zeile.as_bytes())
     }
 
     // ── Zeichenfläche ─────────────────────────────────────────────────────────
@@ -1277,12 +1280,12 @@ impl DxfViewer {
             }
             anderer => anderer,
         };
-        let fenster = |titel: &str| egui::Window::new(titel.to_string()).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO);
+        let fenster = |titel: &str| egui::Window::new(titel.to_string()).vscroll(true).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO);
         match dialog {
             Dialog::Fehler { titel, text } => {
                 let mut offen = true;
                 let mut schliessen = false;
-                egui::Window::new(&titel)
+                egui::Window::new(&titel).vscroll(true)
                     .id(egui::Id::unique("dxf_fehlerfenster"))
                     .open(&mut offen)
                     .collapsible(false)

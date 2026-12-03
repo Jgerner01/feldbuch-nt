@@ -488,7 +488,7 @@ impl DatenPanel {
                 (format!("Spalte '{name}' – {aktion}"), text, Some(art))
             }
         };
-        egui::Window::new(titel).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
+        egui::Window::new(titel).vscroll(true).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
             ui.label(match art {
                 None => "Spaltenbezeichnungen (Semikolon-getrennt):".to_string(),
                 Some(WertArt::Setzen) => format!("Wert für alle {} Zeilen:", self.zeilen.len()),

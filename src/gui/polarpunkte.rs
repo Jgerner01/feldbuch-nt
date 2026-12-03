@@ -1372,7 +1372,7 @@ impl PolarpunkteAnsicht {
             return;
         };
         let mut ok = false;
-        egui::Window::new(titel).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
+        egui::Window::new(titel).vscroll(true).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
             ui.label(text);
             ui.add_space(6.0);
             ok = ui.button("OK").clicked();
@@ -1392,7 +1392,7 @@ impl PolarpunkteAnsicht {
             Frage::Ueberschreiben(_) => "Polarpunkte überschreiben",
             Frage::Kor(_) => "Als KOR-CSV speichern",
         };
-        egui::Window::new(titel).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| match &frage {
+        egui::Window::new(titel).vscroll(true).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| match &frage {
             Frage::Hinweise(text) => {
                 ui.label(text);
                 ui.add_space(6.0);

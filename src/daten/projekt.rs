@@ -291,6 +291,7 @@ impl Projekt {
         einstellungen.laden();
         datei_speicher::setze_auto_backup(einstellungen.auto_backup);
         let rechenparameter = RechenparameterManager::initialisiere(&pfade::benutzer_get("Freie-Stationierung.xml"));
+        rechenparameter.wende_an();
         let mut projekt = Self {
             einstellungen,
             rechenparameter,

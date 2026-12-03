@@ -196,7 +196,7 @@ impl DxfViewer {
 
     /// Zeichnet die Standpunkt-Dialoge; liefert den Dialog zurück, solange er offen bleibt.
     pub(super) fn zeichne_standpunkt_dialog(&mut self, ctx: &egui::Context, projekt: &mut Projekt, geraet: &mut Geraet, dialog: Dialog) -> Option<Dialog> {
-        let fenster = |titel: &str| egui::Window::new(titel.to_string()).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO);
+        let fenster = |titel: &str| egui::Window::new(titel.to_string()).vscroll(true).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO);
         match dialog {
             Dialog::Standpunkt(mut d) => match d.zeige(ctx, projekt) {
                 DialogErgebnis::Offen => Some(Dialog::Standpunkt(d)),
@@ -311,7 +311,7 @@ impl DxfViewer {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         let mut offen = true;
-        egui::Window::new("Orientierungskontrolle").open(&mut offen).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+        egui::Window::new("Orientierungskontrolle").vscroll(true).open(&mut offen).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
             ui.set_width(460.0);
             ui.label(format!("Standpunkt {}: einen Anschlusspunkt anzielen und messen.", projekt.station.standpunkt_nr));
             ui.add_space(4.0);

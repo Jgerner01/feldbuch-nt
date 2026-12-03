@@ -1535,12 +1535,13 @@ impl App {
                     .resizable(false)
                     .exact_size(SIDE_WIDTH)
                     .show(ui, |ui| {
-                        view_status::side(ui, st, &self.height);
+                        crate::gui::scrollbar(ui, "gnss_seite", |ui| view_status::side(ui, st, &self.height));
                     });
             }
             let central = egui::CentralPanel::default().show(ui, |ui| match self.tab {
                 Tab::Status => view_status::status(ui, st, &self.height),
-                Tab::Field => view_status::field(ui, st, &self.height),
+                // Reiter ohne eigenen Scrollbereich und ohne bildschirmfüllende Grafik
+                Tab::Field => crate::gui::scrollbar(ui, "gnss_feld", |ui| view_status::field(ui, st, &self.height)),
                 Tab::Measure => view_measure::show(
                     ui,
                     st,
@@ -1552,7 +1553,7 @@ impl App {
                 Tab::Sky => view_sky::show(ui, st, &mut self.sky, &mut self.settings),
                 Tab::Dop => view_sky::show_dop(ui, st, &mut self.dop_anim, &mut self.settings),
                 Tab::Time => view_time::show(ui, st),
-                Tab::Track => view_track::show(ui, &mut self.track, forwarding, &mut actions),
+                Tab::Track => crate::gui::scrollbar(ui, "gnss_spur", |ui| view_track::show(ui, &mut self.track, forwarding, &mut actions)),
                 Tab::Map => view_map::show(
                     ui,
                     st,
@@ -1573,7 +1574,7 @@ impl App {
                     connected,
                     &mut actions,
                 ),
-                Tab::Tools => view_config::tools(ui, &mut self.tools),
+                Tab::Tools => crate::gui::scrollbar(ui, "gnss_werkzeuge", |ui| view_config::tools(ui, &mut self.tools)),
                 Tab::Help => view_config::help(ui, st, &mut actions),
             });
             self.work_area = central.response.rect;

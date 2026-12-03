@@ -2,6 +2,8 @@
 
 Stand: 16.11.2026. Die Abschnitte 1–10 dokumentieren die ursprüngliche Bestandsanalyse und Formatspezifikation. Der Umsetzungsstand steht in Abschnitt 11.
 
+**Trennzeichen (ab Version 0.12.4):** Das Trennzeichen beim Schreiben ist in den Rechenparametern unter „CSV-Dateien“ einstellbar: ein eigenes Zeichen (Vorgabe `;`), Leerzeichen oder Tab. Es gilt für alle neu oder vollständig neu geschriebenen CSV-Dateien (Koordinaten-, Mess- und Standpunktdateien, Anschlusspunkte, Projektdaten, GNSS-Punkte, GNSS-Koordinatendatei). Dateien, an die nur Zeilen angehängt werden (Messprotokoll, GNSS-Protokoll, Digitalisierung), behalten ihr Trennzeichen, damit eine Datei nie zwei Trennzeichen enthält. Beim Lesen wird das Trennzeichen an der Kopfzeile erkannt: `;`, Tab, `,`, das eingestellte Zeichen, Leerzeichen, zuletzt das häufigste Sonderzeichen der Kopfzeile. Bei Leerzeichen und Tab werden leere Felder als `""` geschrieben, Felder mit dem Trennzeichen stehen in Anführungszeichen. Nicht zulässig sind Buchstaben, Ziffern, `.`, `-`, `"`, `#` und `%`. Die Aussagen in diesem Dokument zu „Semikolon“ beschreiben die Vorgabe.
+
 ## 1. Ziel und Ergebnis der Analyse
 
 Die gewünschte Dateibenennung passt bereits zu einem Teil des Projekts:

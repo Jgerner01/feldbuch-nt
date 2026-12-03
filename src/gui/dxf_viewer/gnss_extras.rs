@@ -183,7 +183,7 @@ fn roh_hoehe(m: &Messwert) -> f64 {
 }
 
 fn fenster(titel: &str) -> egui::Window<'static> {
-    egui::Window::new(titel.to_string()).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+    egui::Window::new(titel.to_string()).vscroll(true).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO)
 }
 
 /// Großer Dialogknopf (Toughpad).
@@ -811,7 +811,7 @@ impl DxfViewer {
         let mut offen = true;
         let mut rechnen = false;
         let nummern: Vec<String> = self.gnss.punkte.iter().filter(|p| p.quelle != QUELLE_EXZENTRUM).map(|p| p.nr.clone()).collect();
-        egui::Window::new("Exzentrum (Abschattung)").open(&mut offen).default_width(420.0).default_pos(ctx.content_rect().left_top() + FENSTER_VERSATZ).show(ctx, |ui| {
+        egui::Window::new("Exzentrum (Abschattung)").vscroll(true).open(&mut offen).default_width(420.0).default_pos(ctx.content_rect().left_top() + FENSTER_VERSATZ).show(ctx, |ui| {
             egui::ComboBox::from_id_salt("gnss_exz_methode").selected_text(fe.methode.anzeige()).show_ui(ui, |ui| {
                 for m in ExzMethode::ALLE {
                     ui.selectable_value(&mut fe.methode, m, m.anzeige());
@@ -1004,7 +1004,7 @@ impl DxfViewer {
             return;
         };
         let mut offen = true;
-        egui::Window::new("Satellitenvorhersage (GPS)").open(&mut offen).default_width(VORHERSAGE_GRAFIK.x + 20.0).default_pos(ctx.content_rect().left_top() + FENSTER_VERSATZ).show(ctx, |ui| {
+        egui::Window::new("Satellitenvorhersage (GPS)").vscroll(true).open(&mut offen).default_width(VORHERSAGE_GRAFIK.x + 20.0).default_pos(ctx.content_rect().left_top() + FENSTER_VERSATZ).show(ctx, |ui| {
             ui.label("PDOP und sichtbare GPS-Satelliten der nächsten 6 Stunden am aktuellen Ort. Der Empfänger nutzt zusätzlich Galileo, GLONASS und BeiDou – die Vorhersage zeigt vor allem, wann die Geometrie schwach ist (enge Lagen dann meiden).");
             ui.add_space(4.0);
             let (rect, _) = ui.allocate_exact_size(VORHERSAGE_GRAFIK, Sense::hover());

@@ -309,7 +309,7 @@ impl Wiedergabe {
     pub fn zeige(&mut self, ctx: &egui::Context) -> bool {
         self.fortschreiben();
         let mut offen = true;
-        egui::Window::new("Sitzung wiedergeben").open(&mut offen).default_size([760.0, 520.0]).show(ctx, |ui| {
+        egui::Window::new("Sitzung wiedergeben").vscroll(true).open(&mut offen).default_size([760.0, 520.0]).show(ctx, |ui| {
             ui.label(format!("{}   ({} Zeilen)", self.pfad.display(), self.saetze.len()));
             ui.horizontal(|ui| {
                 if ui.button(if self.laeuft.is_some() { "❚❚ Pause" } else { "▶ Abspielen" }).clicked() {

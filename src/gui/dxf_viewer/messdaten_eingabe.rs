@@ -323,7 +323,7 @@ impl DxfViewer {
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
-        egui::Window::new("Messdaten eingeben").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+        egui::Window::new("Messdaten eingeben").vscroll(true).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
             ui.label(RichText::new(format!("R (Rechtswert):   {} m", f(d.r, 3))).monospace());
             ui.label(RichText::new(format!("H (Hochwert):     {} m", f(d.h, 3))).monospace());
             ui.add_space(4.0);

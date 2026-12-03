@@ -1,5 +1,5 @@
 //! Modulübergreifende Prüfungen des Austauschformats.
-use super::{csv_datei::*, kor_csv, messdaten, polar_messdaten, punktlisten, stationierung_csv};
+use super::{csv_basis, csv_datei::*, kor_csv, messdaten, polar_messdaten, punktlisten, stationierung_csv};
 
 fn ordner(name: &str) -> std::path::PathBuf {
     let p = std::env::temp_dir().join(format!("feldbuch-csv-{name}-{}", std::process::id()));
@@ -166,4 +166,18 @@ fn korrigierte_instrumentenhoehe_gilt_fuer_die_ganze_aufstellung() {
     assert_eq!(p.messungen.len(), 3);
     assert!(p.messungen.iter().all(|m| m.instrumenten_hoehe == Some(1.5)));
     assert!(p.hinweise.iter().any(|h| h.contains("0.000 → 1.500")), "{:?}", p.hinweise);
+}
+
+#[test]
+fn dateien_mit_tab_leerzeichen_oder_eigenem_trennzeichen_sind_lesbar() {
+    for t in ['\t', ' ', '|'] {
+        let kopf = csv_basis::zeile(["PunktNr", "X", "Y", "Z", "Code"], t);
+        let zeile = csv_basis::zeile(["1", "100.0000", "200.0000", "", "Baum alt"], t);
+        let text = format!("# METADATA\r\nProjekt: Demo\r\n---\r\n# DATENTYP\r\nKoordinaten\r\n# DATEN\r\n{kopf}\r\n{zeile}\r\n");
+        let d = CsvDatei::parse(&text).unwrap_or_else(|e| panic!("Trennzeichen {t:?}: {e}"));
+        assert_eq!(d.zeilen.len(), 1, "Trennzeichen {t:?}");
+        assert_eq!(d.zelle(&d.zeilen[0], "Code"), "Baum alt");
+        assert_eq!(d.zelle(&d.zeilen[0], "Z"), "");
+        assert!((d.zahl(0, "Y").unwrap() - 200.0).abs() < 1e-9);
+    }
 }

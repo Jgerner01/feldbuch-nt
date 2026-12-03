@@ -359,6 +359,7 @@ impl CsvDatei {
                 ausgabe.push((Some(i), spalte.clone()));
             }
         }
+        let trenner = csv_basis::ausgabe_trenner();
         let mut text = String::from("# METADATA\r\nFormatversion: 1.0\r\n");
         let mut metadaten = vec![("Projekt", self.projekt.as_str()), ("Sensor", &self.sensor), ("Bearbeiter", &self.bearbeiter), ("Datum", &self.datum)];
         if self.ist_messdaten() || self.datentyp == TYP_STANDPUNKT {
@@ -371,7 +372,7 @@ impl CsvDatei {
             }
             text.push_str(&format!("{k}: {v}\r\n"));
         }
-        text.push_str(&format!("---\r\n# DATENTYP\r\n{}\r\n# DATEN\r\n{}\r\n", self.datentyp, csv_basis::zeile(ausgabe.iter().map(|(_, s)| s), ';')));
+        text.push_str(&format!("---\r\n# DATENTYP\r\n{}\r\n# DATEN\r\n{}\r\n", self.datentyp, csv_basis::zeile(ausgabe.iter().map(|(_, s)| s), trenner)));
         for i in 0..=self.zeilen.len() {
             for (_, kommentar) in self.kommentare.iter().filter(|(pos, _)| (*pos).min(self.zeilen.len()) == i) {
                 text.push_str(kommentar);
@@ -387,14 +388,14 @@ impl CsvDatei {
                     .iter()
                     .map(|(j, name)| csv_basis::zahlenfeld(name, j.and_then(|j| felder.get(j)).map_or("", String::as_str)).map_err(|e| fehler(format!("Datensatz {}: {e}", i + 1))))
                     .collect::<io::Result<_>>()?;
-                text.push_str(&csv_basis::zeile(&aus, ';'));
+                text.push_str(&csv_basis::zeile(&aus, trenner));
                 text.push_str("\r\n");
             }
         }
         if !self.stationierung.is_empty() {
             text.push_str("# STATIONIERUNG\r\n");
             for z in &self.stationierung {
-                text.push_str(&csv_basis::zeile(z, ';'));
+                text.push_str(&csv_basis::zeile(z, trenner));
                 text.push_str("\r\n");
             }
         }

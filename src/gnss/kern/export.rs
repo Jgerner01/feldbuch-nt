@@ -6,6 +6,8 @@
 //! Übernommen aus gnss-vermessung 0.4.0 (src/export.rs), eigenständig gepflegt in Feldbuch-NT.
 
 use anyhow::{Context, Result, bail};
+
+use crate::daten::csv_basis;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -101,8 +103,8 @@ fn read_text(path: &Path) -> Result<Option<String>> {
     }
 }
 
-/// Zerlegt eine CSV-Zeile; Felder dürfen in Anführungszeichen stehen.
-fn split(line: &str) -> Vec<String> {
+/// Zerlegt eine CSV-Zeile am Trennzeichen `sep`; Felder dürfen in Anführungszeichen stehen.
+fn split(line: &str, sep: char) -> Vec<String> {
     let mut out = vec![String::new()];
     let mut quoted = false;
     let mut chars = line.chars().peekable();
@@ -113,25 +115,26 @@ fn split(line: &str) -> Vec<String> {
                 out.last_mut().into_iter().for_each(|f| f.push('"'));
             }
             '"' => quoted = !quoted,
-            ';' if !quoted => out.push(String::new()),
+            c if c == sep && !quoted => out.push(String::new()),
             c => out.last_mut().into_iter().for_each(|f| f.push(c)),
         }
     }
     out.iter().map(|f| f.trim().to_string()).collect()
 }
 
-fn join(fields: &[String]) -> String {
+/// Setzt eine CSV-Zeile mit dem Trennzeichen `sep` zusammen (bei Leerzeichen und Tab werden leere Felder zitiert).
+fn join(fields: &[String], sep: char) -> String {
     fields
         .iter()
         .map(|f| {
-            if f.contains([';', '"', '\r', '\n']) {
+            if f.contains([sep, '"', '\r', '\n']) || (f.is_empty() && sep.is_whitespace()) {
                 format!("\"{}\"", f.replace('"', "\"\"").replace(['\r', '\n'], " "))
             } else {
                 f.clone()
             }
         })
         .collect::<Vec<_>>()
-        .join(";")
+        .join(&sep.to_string())
 }
 
 fn number(s: &str) -> Option<f64> {
@@ -141,6 +144,8 @@ fn number(s: &str) -> Option<f64> {
 /// Kopfzeilenindex, Spaltennamen und Indizes der Datenzeilen.
 struct Table {
     lines: Vec<String>,
+    /// Trennzeichen der Datei (an der Kopfzeile erkannt)
+    sep: char,
     header: usize,
     columns: Vec<String>,
     data: Vec<usize>,
@@ -149,12 +154,13 @@ struct Table {
 impl Table {
     fn parse(text: &str) -> Result<Table> {
         let lines: Vec<String> = text.lines().map(str::to_string).collect();
-        let is_header = |l: &String| split(l).iter().any(|f| f.eq_ignore_ascii_case("PunktNr"));
+        let is_header = |l: &String| split(l, csv_basis::trenner(l)).iter().any(|f| f.eq_ignore_ascii_case("PunktNr"));
         let header = lines
             .iter()
             .position(is_header)
             .context("keine Kopfzeile mit PunktNr gefunden")?;
-        let columns = split(&lines[header]);
+        let sep = csv_basis::trenner(&lines[header]);
+        let columns = split(&lines[header], sep);
         for k in &KERN[..3] {
             if !columns.iter().any(|c| c.eq_ignore_ascii_case(k)) {
                 bail!("Spalte {k} fehlt – keine Koordinatendatei");
@@ -172,6 +178,7 @@ impl Table {
         }
         Ok(Table {
             lines,
+            sep,
             header,
             columns,
             data,
@@ -204,7 +211,7 @@ impl Table {
         self.data
             .iter()
             .filter_map(|&i| {
-                let f = split(&self.lines[i]);
+                let f = split(&self.lines[i], self.sep);
                 Some(Stored {
                     nr: self.cell(&f, "PunktNr"),
                     x: number(&self.cell(&f, "X"))?,
@@ -264,6 +271,8 @@ fn crlf(lines: &[String]) -> String {
 }
 
 fn new_csv(meta: &Meta, existing: &[Stored]) -> Vec<String> {
+    let sep = csv_basis::ausgabe_trenner();
+    let head: Vec<String> = KERN.iter().chain(&ZUSATZ).map(|s| (*s).to_string()).collect();
     let mut lines = vec![
         "# METADATA".to_string(),
         "Formatversion: 1.0".to_string(),
@@ -277,22 +286,14 @@ fn new_csv(meta: &Meta, existing: &[Stored]) -> Vec<String> {
         "# DATENTYP".to_string(),
         "Koordinaten".to_string(),
         "# DATEN".to_string(),
-        KERN.iter()
-            .chain(&ZUSATZ)
-            .copied()
-            .collect::<Vec<_>>()
-            .join(";"),
+        join(&head, sep),
     ];
     // Punkte einer allein vorhandenen .kor-Datei übernehmen
     for p in existing {
         let z = p.z.map(fixed).unwrap_or_default();
-        lines.push(join(&[
-            p.nr.clone(),
-            fixed(p.x),
-            fixed(p.y),
-            z,
-            p.code.clone(),
-        ]));
+        let mut row = vec![p.nr.clone(), fixed(p.x), fixed(p.y), z, p.code.clone()];
+        row.resize(head.len(), String::new());
+        lines.push(join(&row, sep));
     }
     lines
 }
@@ -354,7 +355,7 @@ pub fn save(path: &Path, meta: &Meta, point: &Point, replace: bool) -> Result<()
 
     let existing = table.data.iter().copied().find(|&i| {
         table
-            .cell(&split(&lines[i]), "PunktNr")
+            .cell(&split(&lines[i], table.sep), "PunktNr")
             .eq_ignore_ascii_case(&nr)
     });
     if existing.is_some() && !replace {
@@ -370,14 +371,14 @@ pub fn save(path: &Path, meta: &Meta, point: &Point, replace: bool) -> Result<()
         ("Quelle", point.source.clone()),
         ("Zeitstempel", point.timestamp.clone()),
     ];
-    let mut fields = existing.map(|i| split(&lines[i])).unwrap_or_default();
+    let mut fields = existing.map(|i| split(&lines[i], table.sep)).unwrap_or_default();
     fields.resize(table.columns.len(), String::new());
     for (name, value) in values {
         if let Some(i) = table.column(name) {
             fields[i] = value;
         }
     }
-    let row = join(&fields);
+    let row = join(&fields, table.sep);
     match existing {
         Some(i) => lines[i] = row,
         None => {
@@ -461,6 +462,8 @@ fn append_protocol(path: &Path, point: &Point, nr: &str, replaced: bool) -> Resu
         row.push(v.clone());
     }
     let new = !path.exists();
+    // An ein vorhandenes Protokoll wird mit dessen Trennzeichen angehängt
+    let sep = csv_basis::trenner_der_datei(path, |z| !z.trim().is_empty());
     let mut file = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -472,9 +475,9 @@ fn append_protocol(path: &Path, point: &Point, nr: &str, replaced: bool) -> Resu
             )
         })?;
     if new {
-        write!(file, "{}\r\n", join(&head))?;
+        write!(file, "{}\r\n", join(&head, sep))?;
     }
-    write!(file, "{}\r\n", join(&row))?;
+    write!(file, "{}\r\n", join(&row, sep))?;
     Ok(())
 }
 
@@ -574,6 +577,29 @@ mod tests {
                 .count(),
             2
         );
+        let _ = fs::remove_dir_all(d);
+    }
+}
+
+#[cfg(test)]
+mod trennzeichen_tests {
+    use super::*;
+
+    #[test]
+    fn koordinatendatei_mit_tab_wird_gelesen_und_ergaenzt() {
+        let d = std::env::temp_dir().join(format!("gnss-export-tab-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let csv = d.join("Tab-kor.csv");
+        fs::write(&csv, "# METADATA\r\nProjekt: Tab\r\n---\r\n# DATENTYP\r\nKoordinaten\r\n# DATEN\r\nPunktNr\tX\tY\tZ\tCode\r\n1\t790071.472\t5416086.479\t323.439\t\"\"\r\n").unwrap();
+        assert_eq!(load(&csv).unwrap().len(), 1);
+        let meta = Meta { project: "Tab".into(), operator: String::new(), date: "2026-12-03".into(), coord_system: String::new(), height_system: String::new() };
+        let p = Point { nr: "2".into(), x: 790_080.0, y: 5_416_090.0, z: 323.0, code: String::new(), remark: String::new(), source: "GNSS".into(), timestamp: String::new(), protocol: Vec::new() };
+        save(&csv, &meta, &p, false).unwrap();
+        let text = fs::read_to_string(&csv).unwrap();
+        // Die neue Zeile hat das Trennzeichen der Datei
+        assert!(text.lines().any(|l| l.starts_with("2\t790080.000\t")), "{text}");
+        assert_eq!(load(&csv).unwrap().len(), 2);
         let _ = fs::remove_dir_all(d);
     }
 }

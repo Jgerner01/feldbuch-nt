@@ -910,7 +910,7 @@ impl DxfViewer {
             return;
         }
         let mut wahl = None;
-        egui::Window::new("GNSS – Einpassung")
+        egui::Window::new("GNSS – Einpassung").vscroll(true)
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)

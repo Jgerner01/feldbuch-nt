@@ -92,7 +92,7 @@ impl DxfViewer {
 
     pub(super) fn zeichne_prisma_dialog(&mut self, ctx: &egui::Context, projekt: &mut Projekt, mut auswahl: Option<usize>, mut konstante: String) {
         let mut ergebnis: Option<bool> = None;
-        egui::Window::new("Prismenkonstante").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+        egui::Window::new("Prismenkonstante").vscroll(true).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
             for (i, (name, mm, beschreibung)) in PRISMEN.iter().enumerate() {
                 let aktiv = auswahl == Some(i);
                 let text = format!("{name}\n{beschreibung}  ({} mm)", vorzeichen_text(*mm));

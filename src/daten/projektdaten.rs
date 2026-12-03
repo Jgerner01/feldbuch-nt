@@ -116,11 +116,12 @@ impl ProjektdatenManager {
             return Ok(());
         }
         datei_speicher::pruefe_schreibzugriff(&self.pfad)?;
-        let mut text = KOPFZEILE.join(";");
+        let trenner = crate::daten::csv_basis::ausgabe_trenner();
+        let mut text = crate::daten::csv_basis::zeile(KOPFZEILE, trenner);
         text.push_str("\r\n");
         for e in &self.eintraege {
             let felder = [&e.datum, &e.uhrzeit, &e.bearbeiter, &e.kategorie, &e.parameter, &e.wert];
-            text.push_str(&crate::daten::csv_basis::zeile(felder, ';'));
+            text.push_str(&crate::daten::csv_basis::zeile(felder, trenner));
             text.push_str("\r\n");
         }
         datei_speicher::schreibe_text(&self.pfad, &text)

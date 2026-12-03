@@ -25,7 +25,7 @@ const DIALOG_MARGIN: f32 = 16.0;
 /// des sichtbaren Bereichs. `area` ist der Arbeitsbereich zwischen den Panels.
 pub fn dialog(ctx: &egui::Context, area: Rect, title: &str) -> egui::Window<'static> {
     let screen = ctx.content_rect();
-    egui::Window::new(title.to_owned())
+    egui::Window::new(title.to_owned()).vscroll(true)
         .collapsible(false)
         .resizable(false)
         .pivot(Align2::LEFT_TOP)

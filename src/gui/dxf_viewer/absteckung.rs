@@ -516,9 +516,11 @@ impl DxfViewer {
         ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("dxf_absteckung"), builder, |ui, _| {
             messen |= Self::nimm_mess_taste(ui.ctx());
             egui::CentralPanel::default().frame(egui::Frame::new().fill(FENSTER_FARBE).inner_margin(egui::Margin::same(10))).show(ui, |ui| {
-                let (m, s) = zeichne_inhalt(ui, &mut a, projekt, geraet, lokal);
-                messen |= m;
-                schliessen |= s;
+                crate::gui::scrollbar(ui, "dxf_absteckung", |ui| {
+                    let (m, s) = zeichne_inhalt(ui, &mut a, projekt, geraet, lokal);
+                    messen |= m;
+                    schliessen |= s;
+                });
             });
             if ui.ctx().input(|i| i.viewport().close_requested()) {
                 schliessen = true;
@@ -667,7 +669,7 @@ fn zeichne_inhalt(ui: &mut egui::Ui, a: &mut Absteckung, projekt: &mut Projekt, 
             format!("längs {:+.0} mm, quer {:+.0} mm, Höhe {h} mm", m.abw.laengs_m * 1000.0, m.abw.quer_m * 1000.0)
         });
         let mut antwort: Option<u8> = None;
-        egui::Window::new("Toleranz überschritten").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ui.ctx(), |ui| {
+        egui::Window::new("Toleranz überschritten").vscroll(true).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ui.ctx(), |ui| {
             ui.label(RichText::new(format!("Punkt {}: {}", ziel.nr, werte.unwrap_or_default())).strong().color(FARBE_FEHLER));
             ui.label(format!("Toleranz: Lage {} mm, Höhe {} mm.", f(tol_l, 0), f(tol_h, 0)));
             ui.add_space(4.0);

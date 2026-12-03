@@ -116,7 +116,7 @@ impl StandpunktDialog {
     pub fn zeige(&mut self, ctx: &egui::Context, projekt: &mut Projekt) -> Ergebnis {
         let mut ergebnis = Ergebnis::Offen;
         let mut offen = true;
-        egui::Window::new("Standpunkt").open(&mut offen).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+        egui::Window::new("Standpunkt").vscroll(true).open(&mut offen).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
             ui.set_width(BREITE);
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.modus, Modus::Neu, RichText::new("Neuer Standpunkt").strong());

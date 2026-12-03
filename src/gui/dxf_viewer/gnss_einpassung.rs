@@ -180,7 +180,7 @@ impl DxfViewer {
         let mut offen = true;
         let mut aktion = None;
         let misst = self.gnss.misst();
-        egui::Window::new(format!("Einpassung {}", fenster.ep.id))
+        egui::Window::new(format!("Einpassung {}", fenster.ep.id)).vscroll(true)
             .open(&mut offen)
             .default_size(FENSTER_GROESSE)
             .default_pos(ctx.content_rect().right_top() + Vec2::new(-FENSTER_GROESSE[0] - 20.0, 90.0))

@@ -105,7 +105,7 @@ impl UpdateDialog {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
         let (mut jetzt, mut spaeter) = (false, false);
-        egui::Window::new("Update verfügbar").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+        egui::Window::new("Update verfügbar").vscroll(true).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
             ui.set_width(480.0);
             ui.label(RichText::new(format!("Version {} ist verfügbar (installiert: {})", self.info.version, Version::aktuell())).strong());
             ui.add_space(4.0);

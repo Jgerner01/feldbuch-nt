@@ -145,7 +145,7 @@ impl DxfViewer {
         let koord = modus.koordinaten();
         let flaeche = rechnung::flaeche(&koord);
         let hinweis = protokoll::hinweis(&modus.punkte);
-        egui::Window::new("Flächenberechnung")
+        egui::Window::new("Flächenberechnung").vscroll(true)
             .collapsible(true)
             .resizable(false)
             .pivot(Align2::RIGHT_TOP)

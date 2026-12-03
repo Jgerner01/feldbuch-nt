@@ -221,7 +221,7 @@ impl DxfViewer {
         let live = self.gnss.live.clone();
         let misst = self.gnss.misst();
         let fortschritt = self.gnss.fortschritt.as_ref().map(|p| format!("{}/{} Epochen", p.accepted, p.epochs));
-        egui::Window::new(format!("GNSS-Absteckung {}", a.ziel.as_ref().map_or("", |z| z.nr.as_str())))
+        egui::Window::new(format!("GNSS-Absteckung {}", a.ziel.as_ref().map_or("", |z| z.nr.as_str()))).vscroll(true)
             .open(&mut offen)
             .default_size(FENSTER_GROESSE)
             .default_pos(ctx.content_rect().right_top() + Vec2::new(-FENSTER_GROESSE[0] - 20.0, 90.0))

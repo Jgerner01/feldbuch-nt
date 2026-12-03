@@ -429,7 +429,7 @@ impl DxfViewer {
         if !m.frage_offen {
             return;
         }
-        egui::Window::new("Auswahl übernehmen?").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+        egui::Window::new("Auswahl übernehmen?").vscroll(true).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
             ui.label(format!(
                 "{} von {} Punkten sind gewählt.\n\nSollen die Markierungen der Konvertierungstabelle\ndurch diese Auswahl ersetzt werden?",
                 m.anzahl_gewaehlt(),

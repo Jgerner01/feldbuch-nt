@@ -150,6 +150,55 @@ impl RobotikParameter {
     }
 }
 
+/// Trennzeichen beim Schreiben von CSV-Dateien.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CsvTrenner {
+    /// Ein frei gewähltes Zeichen (Vorgabe `;`).
+    Zeichen(char),
+    Leerzeichen,
+    Tab,
+}
+
+/// Namen in der Parameterdatei.
+const CSV_TRENNER_LEERZEICHEN: &str = "Leerzeichen";
+const CSV_TRENNER_TAB: &str = "Tab";
+
+impl Default for CsvTrenner {
+    fn default() -> Self {
+        Self::Zeichen(crate::daten::csv_basis::STANDARD_TRENNER)
+    }
+}
+
+impl CsvTrenner {
+    /// Das zu schreibende Zeichen (ein unzulässiges eigenes Zeichen ergibt `;`).
+    pub fn zeichen(self) -> char {
+        match self {
+            Self::Zeichen(c) if crate::daten::csv_basis::trenner_zulaessig(c) && !c.is_whitespace() => c,
+            Self::Zeichen(_) => crate::daten::csv_basis::STANDARD_TRENNER,
+            Self::Leerzeichen => ' ',
+            Self::Tab => '\t',
+        }
+    }
+
+    pub fn name(self) -> String {
+        match self {
+            Self::Zeichen(_) => self.zeichen().to_string(),
+            Self::Leerzeichen => CSV_TRENNER_LEERZEICHEN.into(),
+            Self::Tab => CSV_TRENNER_TAB.into(),
+        }
+    }
+
+    pub fn aus_name(text: &str) -> Self {
+        let mut zeichen = text.chars();
+        match (text, zeichen.next(), zeichen.next()) {
+            (t, _, _) if t.eq_ignore_ascii_case(CSV_TRENNER_TAB) => Self::Tab,
+            (t, _, _) if t.eq_ignore_ascii_case(CSV_TRENNER_LEERZEICHEN) => Self::Leerzeichen,
+            (_, Some(c), None) => Self::Zeichen(c),
+            _ => Self::default(),
+        }
+    }
+}
+
 /// Papierbezogene Vorgaben für den geplanten Vektor-PDF-Export des DXF-Viewers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PdfParameter {
@@ -258,6 +307,8 @@ pub struct Rechenparameter {
     pub flaeche_grafik_im_protokoll: bool,
     pub gnss: GnssParameter,
     pub robotik: RobotikParameter,
+    /// Trennzeichen beim Schreiben von CSV-Dateien.
+    pub csv_trenner: CsvTrenner,
 }
 
 /// Standardfarbe der Flächenberechnung.
@@ -302,6 +353,7 @@ impl Default for Rechenparameter {
             flaeche_grafik_im_protokoll: true,
             gnss: GnssParameter::default(),
             robotik: RobotikParameter::default(),
+            csv_trenner: CsvTrenner::default(),
         }
     }
 }
@@ -385,6 +437,11 @@ impl RechenparameterManager {
         }
     }
 
+    /// Macht programmweite Vorgaben (CSV-Trennzeichen) wirksam.
+    pub fn wende_an(&self) {
+        crate::daten::csv_basis::setze_ausgabe_trenner(self.params.csv_trenner.zeichen());
+    }
+
     /// Speichert die Parameter.
     pub fn speichern(&self) -> io::Result<()> {
         if self.pfad.as_os_str().is_empty() {
@@ -456,6 +513,7 @@ impl RechenparameterManager {
             ("RobotikAnnaeherungKlick", wahr(p.robotik.annaeherung_klick)),
             ("RobotikPause_min", p.robotik.pause_min.to_string()),
             ("RobotikGrenzpunktCodes", p.robotik.grenzpunkt_codes.clone()),
+            ("CsvTrennzeichen", p.csv_trenner.name()),
         ];
         datei_speicher::schreibe_text(&self.pfad, &xml_einfach::schreibe(WURZEL, &eintraege))
     }
@@ -553,6 +611,8 @@ fn parse_parameter(doc: &XmlDokument) -> Rechenparameter {
                 grenzpunkt_codes: doc.text("RobotikGrenzpunktCodes").unwrap_or_default().trim().to_string(),
             }
         },
+        // Nicht zuschneiden: das Trennzeichen könnte selbst ein Leerzeichen sein
+        csv_trenner: doc.text("CsvTrennzeichen").map_or_else(CsvTrenner::default, CsvTrenner::aus_name),
     }
 }
 
@@ -603,6 +663,31 @@ mod tests {
         assert_eq!(farbe_aus_hex("zz"), None);
         let doc = xml_einfach::lese(&format!("<{WURZEL}><FlaecheFarbe>12</FlaecheFarbe></{WURZEL}>")).unwrap();
         assert_eq!(parse_parameter(&doc).flaeche_farbe, FLAECHE_FARBE_STANDARD);
+    }
+
+    #[test]
+    fn csv_trennzeichen_wird_gespeichert_und_geprueft() {
+        for t in [CsvTrenner::Zeichen('|'), CsvTrenner::Zeichen(','), CsvTrenner::Leerzeichen, CsvTrenner::Tab, CsvTrenner::default()] {
+            assert_eq!(CsvTrenner::aus_name(&t.name()), t);
+        }
+        assert_eq!(CsvTrenner::default().zeichen(), ';');
+        assert_eq!((CsvTrenner::Leerzeichen.zeichen(), CsvTrenner::Tab.zeichen()), (' ', '\t'));
+        // Unzulässige eigene Zeichen ergeben den Strichpunkt
+        assert_eq!(CsvTrenner::Zeichen('.').zeichen(), ';');
+        assert_eq!(CsvTrenner::aus_name(""), CsvTrenner::default());
+        let doc = xml_einfach::lese(&format!("<{WURZEL}></{WURZEL}>")).unwrap();
+        assert_eq!(parse_parameter(&doc).csv_trenner, CsvTrenner::default());
+
+        let dir = std::env::temp_dir().join(format!("fb-rp-csv-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let pfad = dir.join("Freie-Stationierung.xml");
+        for t in [CsvTrenner::Tab, CsvTrenner::Zeichen('|')] {
+            let mut m = RechenparameterManager::initialisiere(&pfad);
+            m.params.csv_trenner = t;
+            m.speichern().unwrap();
+            assert_eq!(RechenparameterManager::initialisiere(&pfad).params.csv_trenner, t);
+        }
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
