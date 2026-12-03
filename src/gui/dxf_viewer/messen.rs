@@ -197,7 +197,7 @@ impl DxfViewer {
         }
     }
 
-    /// Reaktion auf „Speichern“: anliegende Messdaten übernehmen, ohne eine Messung auszulösen.
+    /// Reaktion auf „Fast“ (Knopf oder A-Taste): anliegende Messdaten übernehmen, ohne eine Messung auszulösen.
     pub(super) fn speichern_geklickt(&mut self, projekt: &Projekt, geraet: &mut Geraet) {
         if !projekt.hat_aktive_aufstellung() {
             self.status = "Kein Standpunkt – bitte zuerst „Neuer Stp“ (oben links).".to_string();

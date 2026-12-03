@@ -478,6 +478,13 @@ fn robotik_bereich(ui: &mut egui::Ui, r: &mut RobotikParameter) -> Masse {
             ui.checkbox(wert, "");
             ui.end_row();
         }
+        ui.label("A-Taste (€) löst aus");
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut r.a_taste_fast, false, "Messen");
+            ui.selectable_value(&mut r.a_taste_fast, true, "Fast")
+                .on_hover_text("Fast: die am Gerät anliegenden Messdaten speichern, ohne eine neue Messung auszulösen");
+        });
+        ui.end_row();
         zahl(ui, "Stillstand: Streuung Lage [mm]", &mut r.stillstand_lage_mm);
         zahl(ui, "Stillstand: Streuung Höhe [mm]", &mut r.stillstand_hoehe_mm);
         ui.label("Messungen je Punkt (Mittel)");
