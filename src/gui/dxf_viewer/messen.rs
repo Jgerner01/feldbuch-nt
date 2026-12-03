@@ -197,6 +197,23 @@ impl DxfViewer {
         }
     }
 
+    /// Reaktion auf „Speichern“: anliegende Messdaten übernehmen, ohne eine Messung auszulösen.
+    pub(super) fn speichern_geklickt(&mut self, projekt: &Projekt, geraet: &mut Geraet) {
+        if !projekt.hat_aktive_aufstellung() {
+            self.status = "Kein Standpunkt – bitte zuerst „Neuer Stp“ (oben links).".to_string();
+            ton::fehler();
+            return;
+        }
+        let zielhoehe = parse_zahl(&self.txt_zielhoehe).unwrap_or(0.0);
+        match geraet.starte_uebernahme(zielhoehe) {
+            Ok(()) => self.status = "Messdaten werden übernommen …".to_string(),
+            Err(fehler) => {
+                self.status = fehler;
+                ton::fehler();
+            }
+        }
+    }
+
     /// „Übernehmen“ der getrennten Messung: Strecke aus der Messung, Hz und V von den aktuellen Gerätewerten.
     pub(super) fn uebernimm_getrennte_messung(&mut self, projekt: &mut Projekt, geraet: &mut Geraet) {
         let Some(mut m) = self.getrennt_messung.clone() else {

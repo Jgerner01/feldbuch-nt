@@ -31,6 +31,8 @@ pub struct Welt {
     pub laser: bool,
     pub edm: i32,
     pub prismenkonstante: f64,
+    /// Keine Strecke im Gerät (nach TMC_DoMeasure „3“ bis zur nächsten Messung).
+    pub strecke_geloescht: bool,
     pub drehung: [f64; 2],
     pub echo: bool,
     pub unterbrochen: bool,
@@ -66,6 +68,7 @@ impl Default for Welt {
             laser: false,
             edm: 3,
             prismenkonstante: 0.0,
+            strecke_geloescht: false,
             drehung: [0.0; 2],
             echo: true,
             unterbrochen: false,
@@ -189,7 +192,11 @@ impl Welt {
             }
             2003 => (0, format!("{},{},0.0001,1,0.00002,-0.00003,0.0001,1,0", self.hz, self.v)),
             2107 => (0, format!("{},{}", self.hz, self.v)),
-            2108 if im_feld => (0, format!("{:.10},{:.10},{:.5}", self.hz, self.v, self.polar().2)),
+            2008 => {
+                self.strecke_geloescht = w(0) as i32 == 3;
+                ok()
+            }
+            2108 if im_feld && !self.strecke_geloescht => (0, format!("{:.10},{:.10},{:.5}", self.hz, self.v, self.polar().2)),
             2108 => (1285, format!("{:.10},{:.10},0", self.hz, self.v)),
             2167 => (0, format!("{},{},0.0001,0.00002,-0.00003,0.0001,{:.5},1", self.hz, self.v, self.polar().2)),
             2020 => {

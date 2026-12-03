@@ -1247,6 +1247,21 @@ impl DxfViewer {
                     self.messen_geklickt(projekt, geraet);
                 }
             }
+            // Alternative zu „Messen“: die am Gerät anliegenden Messdaten speichern, ohne neue Messung (wie iCON)
+            if !uebernehmen && geraet.hat_zielverfolgung() {
+                ui.add_space(4.0);
+                let speichern = egui::Button::new(egui::RichText::new(if k { "Speich." } else { "Speichern" }).strong().size(12.0).color(Color32::WHITE))
+                    .fill(Color32::from_rgb(30, 110, 60))
+                    .stroke(Stroke::new(1.0, Color32::from_rgb(20, 80, 40)))
+                    .min_size(Vec2::new(if k { 56.0 } else { 72.0 }, KNOPF_GROESSE));
+                if ui
+                    .add(speichern)
+                    .on_hover_text("Messung speichern: die am Gerät anliegenden Messdaten (laufende Streckenmessung) sofort übernehmen, ohne eine neue Messung auszulösen")
+                    .clicked()
+                {
+                    self.speichern_geklickt(projekt, geraet);
+                }
+            }
             ui.add_space(4.0);
             self.zeichne_getrennt_knopf(ui);
         } else {

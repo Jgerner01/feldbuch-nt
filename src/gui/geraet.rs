@@ -325,6 +325,24 @@ impl Geraet {
         Ok(())
     }
 
+    /// „Messung speichern“: übernimmt die am Gerät anliegenden Messdaten, ohne eine Messung auszulösen
+    /// (nur Geräte mit GeoCOM-Dienst, z. B. iCR70). Ohne laufende Streckenmessung meldet der Dienst einen Fehler.
+    pub fn starte_uebernahme(&mut self, zielhoehe: f64) -> Result<(), String> {
+        if !self.ist_verbunden() {
+            return Err("Kein Tachymeter verbunden.".to_string());
+        }
+        if !self.hat_zielverfolgung() {
+            return Err("„Messung speichern“ ist nur mit GeoCOM-Robotikgeräten möglich – bitte „Messen“ benutzen.".to_string());
+        }
+        if self.beschaeftigt() {
+            return Err("Es läuft noch ein anderer Vorgang.".to_string());
+        }
+        self.messung_ergebnis = None;
+        self.robotik_test = false;
+        self.robotik_messung = true;
+        self.robotik_auftrag_ungeprueft(Auftrag::Uebernehmen(zielhoehe))
+    }
+
     /// Startet das motorische Anfahren der Richtung (Hz, V) in gon.
     pub fn starte_anfahren(&mut self, hz_gon: f64, v_gon: f64) -> Result<(), String> {
         self.starte_anfahren_mit(hz_gon, v_gon, false)

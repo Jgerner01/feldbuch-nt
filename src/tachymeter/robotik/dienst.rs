@@ -166,6 +166,8 @@ pub struct Optionen {
 pub enum Auftrag {
     /// Messung mit Zielhöhe [m].
     Messen(f64),
+    /// Anliegende Messdaten mit Zielhöhe [m] speichern, ohne eine Messung auszulösen.
+    Uebernehmen(f64),
     /// Richtung [gon]; danach ggf. das Prisma um diese Richtung suchen und einrasten.
     Anfahren { hz: f64, v: f64, suchen: bool },
     Modus(MessModus),
@@ -268,7 +270,7 @@ impl Dienst {
     }
 
     pub fn sende(&self, a: Auftrag) {
-        if matches!(a, Auftrag::Messen(_)) {
+        if matches!(a, Auftrag::Messen(_) | Auftrag::Uebernehmen(_)) {
             *sperre(&self.geteilt.angefordert) = Some(Instant::now());
         }
         self.geteilt.offen.fetch_add(1, Ordering::SeqCst);
@@ -1074,7 +1076,7 @@ impl Werk {
     fn melde_fehler(&mut self, a: &Auftrag, e: &Fehler) {
         let t = e.text();
         let m = match a {
-            Auftrag::Messen(_) => Meldung::Messung(Box::new(Err(t))),
+            Auftrag::Messen(_) | Auftrag::Uebernehmen(_) => Meldung::Messung(Box::new(Err(t))),
             Auftrag::Anfahren { .. } => Meldung::Anfahren(Err(t)),
             Auftrag::Modus(_) => Meldung::Modus(Err(t)),
             Auftrag::Laser(_) => Meldung::Laser(Err(t)),
@@ -1102,7 +1104,7 @@ impl Werk {
         self.melde_fehler(a, &f);
         if matches!(f, Fehler::Abbruch) && !self.ende() {
             // Beim Messen (Warten auf Stillstand) bleibt LOCK an, bei Suche und Fahrt wird angehalten
-            if matches!(a, Auftrag::Messen(_)) {
+            if matches!(a, Auftrag::Messen(_) | Auftrag::Uebernehmen(_)) {
                 self.g.stopp.store(false, Ordering::SeqCst);
                 return Ok(());
             }
@@ -1120,6 +1122,23 @@ impl Werk {
                 let _ = self.tx.send(Meldung::Messung(Box::new(Ok(m))));
                 self.roh('#', "Messung übergeben");
                 self.nach_messung(true);
+            }
+            Auftrag::Uebernehmen(zh) => {
+                let wartezeit = sperre(&self.g.angefordert).take().map_or(0, |t| t.elapsed().as_millis());
+                self.roh('#', &format!("Speichern angefordert (wartete {wartezeit} ms)"));
+                match self.uebernimm(*zh) {
+                    Ok(m) => {
+                        let _ = self.tx.send(Meldung::Messung(Box::new(Ok(m))));
+                        self.roh('#', "Messung übergeben");
+                        self.nach_messung(true);
+                    }
+                    Err(e) => {
+                        if !matches!(e, Fehler::Leitung(_)) {
+                            self.nach_messung(false);
+                        }
+                        return Err(e);
+                    }
+                }
             }
             Auftrag::Anfahren { hz, v, suchen } => {
                 let t = self.fahre_an(*hz, *v, *suchen)?;
@@ -1413,10 +1432,40 @@ impl Werk {
             }
             werte.push(m);
         }
+        // Die Strecke im Gerät löschen: „Messung speichern“ darf sie später nicht mit neuen Winkeln übernehmen
+        self.versuch(geocom::RPC_TMC_DO_MEASURE, "3,1")?;
         let mut m = mittel(&werte);
         self.ergaenze_zusatzdaten(&mut m)?;
         m.zielhoehe_m = Some(zielhoehe);
         m.lock_status = Some(if self.verfolgt { "LOCKED_IN" } else { "AUS" }.into());
+        Ok(m)
+    }
+
+    /// „Messung speichern“: übernimmt die am Gerät anliegenden Messdaten, ohne eine Messung auszulösen.
+    /// Das setzt eine laufende Streckenmessung voraus (Dauermessung des Feldbuchs, LOCK oder vom Gerät selbst).
+    fn uebernimm(&mut self, zielhoehe: f64) -> Erg<TachymeterMessung> {
+        self.richte_ein()?;
+        self.zustand(Zustand::Misst);
+        let frisch = self.letzte_messung.take().filter(|(_, zeit)| zeit.elapsed() <= LIVE_HOECHSTALTER);
+        let m = if let Some((m, zeit)) = frisch {
+            self.roh('#', &format!("Speichern: laufender Wert übernommen ({} ms alt)", zeit.elapsed().as_millis()));
+            m
+        } else {
+            let m = match self.lies(geocom::RPC_TMC_GET_SIMPLE_MEA, "300,1", ZEIT_KURZ) {
+                Ok(m) => Some(m),
+                Err(Fehler::Rc(_)) => None,
+                Err(e) => return Err(e),
+            };
+            m.filter(|m| gueltige_strecke(m).is_some() && m.hz_gon.is_some() && m.v_gon.is_some()).ok_or_else(|| {
+                Fehler::Text("Keine anliegende Strecke – das Gerät misst nicht laufend. Bitte „Messen“ benutzen.".into())
+            })?
+        };
+        let mut m = m;
+        self.ergaenze_zusatzdaten(&mut m)?;
+        m.zielhoehe_m = Some(zielhoehe);
+        m.lock_status = Some(if self.verfolgt { "LOCKED_IN" } else { "AUS" }.into());
+        m.bemerkung = "gespeichert ohne neue Messung (anliegende Messdaten)".into();
+        self.letzte_bewegung.0 = Instant::now();
         Ok(m)
     }
 
@@ -2062,6 +2111,35 @@ mod tests {
         d.sende(Auftrag::Messen(0.0));
         assert!(messung(d).is_ok());
         warte(5, || d.status().live.is_some());
+    }
+
+    #[test]
+    fn speichern_uebernimmt_die_anliegende_messung_ohne_neue_messung() {
+        let (d, w) = starte(Optionen { dauermessung: true, ..optionen() }, ohne_robotik);
+        laufende_messung_anstossen(&d);
+        let starts = || w.lock().unwrap().protokoll.iter().filter(|z| z.contains(",2008,") && z.ends_with(":1,1")).count();
+        let vorher = starts();
+        d.sende(Auftrag::Uebernehmen(1.5));
+        let m = messung(&d).unwrap();
+        assert!((m.schraegstrecke_m.unwrap() - w.lock().unwrap().polar().2).abs() < 1e-3);
+        assert_eq!(m.zielhoehe_m, Some(1.5));
+        assert!(m.bemerkung.contains("ohne neue Messung"));
+        assert_eq!(starts(), vorher);
+    }
+
+    #[test]
+    fn speichern_ohne_laufende_messung_meldet_fehler_und_misst_nicht() {
+        let (d, w) = starte(optionen(), ohne_robotik);
+        warte(5, || d.status().verbunden);
+        // Nach einer Einzelmessung ist die Strecke gelöscht und darf nicht mit neuen Winkeln gespeichert werden
+        d.sende(Auftrag::Messen(0.0));
+        assert!(messung(&d).is_ok());
+        let starts = || w.lock().unwrap().protokoll.iter().filter(|z| z.contains(",2008,") && z.ends_with(":1,1")).count();
+        let vorher = starts();
+        d.sende(Auftrag::Uebernehmen(0.0));
+        let e = messung(&d).unwrap_err();
+        assert!(e.contains("Messen"), "{e}");
+        assert_eq!(starts(), vorher);
     }
 
     #[test]
