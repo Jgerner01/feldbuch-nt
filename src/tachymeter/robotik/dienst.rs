@@ -635,8 +635,11 @@ impl Werk {
             s.hat_lock = lock;
             s.lock_gesperrt = gesperrt;
         });
+        // Eine vom letzten Lauf (Absturz, iCON) liegen gebliebene Messung beenden; die laufende
+        // Streckenmessung beginnt erst mit dem ersten „Messen“, nicht schon nach dem Verbinden
+        self.versuch(geocom::RPC_TMC_DO_MEASURE, "3,1")?;
         self.dauer_gesperrt = false;
-        self.dauer_pause = false;
+        self.dauer_pause = true;
         if gesperrt {
             self.hinweis(LOCK_FEHLT);
         }
@@ -2012,7 +2015,7 @@ mod tests {
     #[test]
     fn messen_uebernimmt_die_laufende_messung() {
         let (d, w) = starte(Optionen { dauermessung: true, ..optionen() }, ohne_robotik);
-        warte(5, || d.status().live.is_some());
+        laufende_messung_anstossen(&d);
         let start = w.lock().unwrap().protokoll.iter().filter(|z| z.contains(",2008,")).count();
         let t = Instant::now();
         d.sende(Auftrag::Messen(1.5));
@@ -2028,8 +2031,8 @@ mod tests {
     #[test]
     fn zusatzdaten_werden_zwischengespeichert_und_piepton_folgt_der_uebergabe() {
         let (d, w) = starte(Optionen { dauermessung: true, ..optionen() }, ohne_robotik);
-        warte(5, || d.status().live.is_some());
-        let zaehle = |rpc: &str| w.lock().unwrap().protokoll.iter().filter(|z| z.starts_with(&format!("%R1Q,{rpc},"))).count();
+        laufende_messung_anstossen(&d);
+        let zaehle =|rpc: &str| w.lock().unwrap().protokoll.iter().filter(|z| z.starts_with(&format!("%R1Q,{rpc},"))).count();
         d.sende(Auftrag::Messen(1.5));
         let erste = messung(&d).unwrap();
         let atm = zaehle("2029");
@@ -2047,10 +2050,30 @@ mod tests {
     #[test]
     fn dauermessung_pausiert_und_misst_danach_wieder() {
         let (d, _) = starte(Optionen { dauermessung: true, pause_nach: Duration::from_millis(500), ..optionen() }, ohne_robotik);
-        warte(5, || d.status().live.is_some());
+        laufende_messung_anstossen(&d);
         warte(5, || d.status().live.is_none());
         d.sende(Auftrag::Messen(0.0));
         assert!(messung(&d).is_ok());
+    }
+
+    /// Erstes „Messen“ startet die laufende Streckenmessung; danach liefert sie Werte.
+    fn laufende_messung_anstossen(d: &Dienst) {
+        warte(5, || d.status().verbunden);
+        d.sende(Auftrag::Messen(0.0));
+        assert!(messung(d).is_ok());
+        warte(5, || d.status().live.is_some());
+    }
+
+    #[test]
+    fn nach_dem_verbinden_misst_das_geraet_nicht_dauernd() {
+        let (d, w) = starte(Optionen { dauermessung: true, ..optionen() }, ohne_robotik);
+        warte(5, || d.status().verbunden);
+        thread::sleep(Duration::from_millis(600));
+        assert!(d.status().live.is_none());
+        let p = w.lock().unwrap().protokoll.clone();
+        // Beim Verbinden wird eine liegen gebliebene Messung beendet, aber keine neue gestartet
+        assert!(p.iter().any(|z| z.contains(",2008,") && z.ends_with(":3,1")));
+        assert!(!p.iter().any(|z| z.contains(",2008,") && z.ends_with(":1,1")));
     }
 
     #[test]
