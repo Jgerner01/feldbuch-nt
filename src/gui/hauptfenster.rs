@@ -268,7 +268,7 @@ fn modul_icon(name: &str) -> Option<egui::ImageSource<'static>> {
 }
 
 /// Öffnet das Modul mit diesem Namen.
-fn oeffne_modul(app: &mut FeldbuchApp, name: &str) {
+pub(super) fn oeffne_modul(app: &mut FeldbuchApp, name: &str) {
     protokoll::log("FORM", &format!("Modul geöffnet: {name}"));
     let neu = match name {
         "DXF-Viewer" => {

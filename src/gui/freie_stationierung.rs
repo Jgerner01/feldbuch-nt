@@ -1027,7 +1027,7 @@ impl FreieStationierungAnsicht {
         };
         let mut offen = true;
         let mut schliessen = false;
-        egui::Window::new("Rechenparameter").open(&mut offen).collapsible(false).default_size(Vec2::new(620.0, 560.0)).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(
+        egui::Window::new("Rechenparameter").open(&mut offen).collapsible(false).default_size(RechenparameterAnsicht::fenstergroesse(ctx)).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(
             ctx,
             |ui| {
                 ansicht.zeichne(ui, projekt);

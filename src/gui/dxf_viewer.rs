@@ -966,12 +966,13 @@ impl DxfViewer {
         let id = egui::ViewportId::from_hash_of(if self.ist_auswahl() { "dxf_viewer_auswahl" } else { "dxf_viewer" });
         let builder = egui::ViewportBuilder::default()
             .with_title(self.fenstertitel())
-            .with_inner_size(FENSTER_GROESSE)
+            .with_inner_size(super::bildschirmfoto::fenstergroesse().unwrap_or(FENSTER_GROESSE))
             .with_min_inner_size([760.0, 420.0]);
         ctx.show_viewport_immediate(id, builder, |ui, _klasse| {
-            if !self.startgroesse_gesetzt {
+            if !self.startgroesse_gesetzt && super::bildschirmfoto::fenstergroesse().is_none() {
                 self.startgroesse_gesetzt = super::setze_startgroesse_fenster(ui.ctx());
             }
+            super::bildschirmfoto::schritt(ui.ctx(), "dxf_viewer");
             if !self.ist_auswahl() {
                 // Rückkehr zum Fenster: Stationierung kann sich geändert haben (OnFormActivated)
                 let fokus = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));

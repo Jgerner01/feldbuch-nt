@@ -1352,7 +1352,7 @@ impl PolarpunkteAnsicht {
         egui::Window::new("Rechenparameter")
             .open(&mut offen)
             .collapsible(false)
-            .default_size(egui::Vec2::new(620.0, 560.0))
+            .default_size(RechenparameterAnsicht::fenstergroesse(ctx))
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
                 ansicht.zeichne(ui, projekt);

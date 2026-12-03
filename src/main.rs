@@ -56,7 +56,8 @@ fn main() -> eframe::Result {
     if !grundlagen::einzelinstanz::belegen() {
         return Ok(());
     }
-    let mut viewport = eframe::egui::ViewportBuilder::default().with_inner_size(WINDOW_SIZE);
+    gui::bildschirmfoto::starte_aus_umgebung();
+    let mut viewport = eframe::egui::ViewportBuilder::default().with_inner_size(gui::bildschirmfoto::fenstergroesse().unwrap_or(WINDOW_SIZE));
     if let Some(icon) = fenster_icon() {
         viewport = viewport.with_icon(icon);
     }
@@ -69,6 +70,12 @@ fn main() -> eframe::Result {
             egui_extras::install_image_loaders(&cc.egui_ctx);
             gui::bildschirmtastatur::installiere(&cc.egui_ctx);
             gui::stelle_scrollbalken_ein(&cc.egui_ctx);
+            if gui::bildschirmfoto::modulfenster() {
+                cc.egui_ctx.set_embed_viewports(true);
+            }
+            if let Some(zoom) = gui::bildschirmfoto::zoom() {
+                cc.egui_ctx.set_zoom_factor(zoom);
+            }
             Ok(Box::new(gui::FeldbuchApp::neu()))
         }),
     )

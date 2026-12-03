@@ -3,6 +3,7 @@
 // Autor:    Johann Gerner
 
 mod absteckung;
+pub mod bildschirmfoto;
 pub mod bildschirmtastatur;
 mod berechnungen;
 mod daten_editor;
@@ -144,11 +145,12 @@ fn zeige_fenster(
     let id = egui::ViewportId::from_hash_of(kennung);
     let builder = egui::ViewportBuilder::default()
         .with_title(titel)
-        .with_inner_size(groesse)
+        .with_inner_size(bildschirmfoto::fenstergroesse().unwrap_or(groesse))
         .with_min_inner_size(FENSTER_MIN);
     let mut offen = true;
     ctx.show_viewport_immediate(id, builder, |ui, _klasse| {
         maximiere_einmal_auf_kleinem_bildschirm(ui.ctx(), kennung);
+        bildschirmfoto::schritt(ui.ctx(), kennung);
         egui::CentralPanel::default().show(ui, |ui| {
             scrollbar(ui, kennung, |ui| {
                 if inhalt(ui) {
@@ -193,7 +195,8 @@ fn startgroesse_merker(kennung: &str) -> egui::Id {
 /// maximieren, sonst die vorgesehene Größe behalten. Der Benutzer kann danach frei verkleinern.
 pub(crate) fn maximiere_einmal_auf_kleinem_bildschirm(ctx: &egui::Context, kennung: &str) {
     let merker = startgroesse_merker(kennung);
-    if ctx.data(|d| d.get_temp::<bool>(merker)).unwrap_or(false) {
+    // Beim Prüffoto gilt die vorgegebene Größe
+    if bildschirmfoto::fenstergroesse().is_some() || ctx.data(|d| d.get_temp::<bool>(merker)).unwrap_or(false) {
         return;
     }
     match bildschirm_kleiner_als_fullhd(ctx) {
@@ -350,11 +353,12 @@ impl FeldbuchApp {
         let id = egui::ViewportId::from_hash_of(KENNUNG_GNSS);
         let builder = egui::ViewportBuilder::default()
             .with_title("GNSS-Vermessung")
-            .with_inner_size(FENSTER_GNSS)
+            .with_inner_size(bildschirmfoto::fenstergroesse().unwrap_or(FENSTER_GNSS))
             .with_min_inner_size(FENSTER_MIN);
         let mut offen = true;
         ctx.show_viewport_immediate(id, builder, |ui, _klasse| {
             maximiere_einmal_auf_kleinem_bildschirm(ui.ctx(), KENNUNG_GNSS);
+            bildschirmfoto::schritt(ui.ctx(), KENNUNG_GNSS);
             gnss.zeichne(ui);
             if ui.ctx().input(|i| i.viewport().close_requested()) {
                 offen = false;
@@ -369,7 +373,7 @@ impl FeldbuchApp {
 
     /// Legt beim Start die Fenstergröße des Hauptfensters fest (siehe [`setze_startgroesse_fenster`]).
     fn setze_startgroesse(&mut self, ctx: &egui::Context) {
-        if !self.startgroesse_gesetzt {
+        if !self.startgroesse_gesetzt && bildschirmfoto::fenstergroesse().is_none() {
             self.startgroesse_gesetzt = setze_startgroesse_fenster(ctx);
         }
     }
@@ -634,6 +638,10 @@ impl eframe::App for FeldbuchApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.setze_startgroesse(&ctx);
+        if let Some(modul) = bildschirmfoto::zu_oeffnen() {
+            hauptfenster::oeffne_modul(self, &modul);
+        }
+        bildschirmfoto::schritt(&ctx, bildschirmfoto::HAUPTFENSTER);
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.titel()));
         // Gerät: Verbindungsversuch und Empfang verarbeiten, auch wenn das Kommunikationsfenster zu ist
         self.geraet.aktualisiere();
