@@ -73,6 +73,14 @@ const T_NEIGUNG: usize = 2;
 const T_HERZSCHLAG: usize = 3;
 const T_AKKU: usize = 4;
 const T_JOYSTICK: usize = 5;
+const T_ZUSATZ: usize = 6;
+/// Ein Wert der laufenden Messung, der höchstens so alt ist, wird beim Messen ohne neue Abfrage übernommen.
+const LIVE_HOECHSTALTER: Duration = Duration::from_millis(300);
+/// Atmosphäre, EDM-Programm und Prismenkonstante werden zwischengespeichert und in diesem Takt nachgelesen
+/// (falls jemand sie am Instrument von Hand ändert).
+const TAKT_ZUSATZ: Duration = Duration::from_secs(120);
+/// Zusatzdaten, die nicht je Messung gelesen werden.
+const ZUSATZ_FEST: [i32; 3] = [geocom::RPC_TMC_GET_ATM_CORR, geocom::RPC_TMC_GET_EDM_MODE, geocom::RPC_TMC_GET_PRISM_CORR];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Zustand {
@@ -196,6 +204,8 @@ struct Geteilt {
     stopp: AtomicBool,
     ende: AtomicBool,
     offen: AtomicUsize,
+    /// Zeitpunkt, zu dem die Oberfläche die letzte Messung angefordert hat (für das Rohprotokoll).
+    angefordert: Mutex<Option<Instant>>,
 }
 
 fn sperre<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -247,6 +257,7 @@ impl Dienst {
             stopp: AtomicBool::new(false),
             ende: AtomicBool::new(false),
             offen: AtomicUsize::new(0),
+            angefordert: Mutex::new(None),
         });
         let g = Arc::clone(&geteilt);
         thread::spawn(move || {
@@ -257,6 +268,9 @@ impl Dienst {
     }
 
     pub fn sende(&self, a: Auftrag) {
+        if matches!(a, Auftrag::Messen(_)) {
+            *sperre(&self.geteilt.angefordert) = Some(Instant::now());
+        }
         self.geteilt.offen.fetch_add(1, Ordering::SeqCst);
         if self.auftraege.send(a).is_err() {
             self.geteilt.offen.fetch_sub(1, Ordering::SeqCst);
@@ -324,9 +338,13 @@ struct Werk {
     motor_an: bool,
     stillstand: Stillstand,
     letzte: Option<Live>,
+    /// Vollständiger letzter Wert der laufenden Messung ohne LOCK (zum sofortigen Übernehmen beim Messen).
+    letzte_messung: Option<(TachymeterMessung, Instant)>,
+    /// Zwischengespeicherte Zusatzdaten je RPC (siehe `ZUSATZ_FEST`).
+    zusatz: Vec<(i32, TachymeterMessung)>,
     verloren_seit: Option<Instant>,
     letzte_bewegung: (Instant, [f64; 3]),
-    naechste: [Instant; 6],
+    naechste: [Instant; 7],
     abschluss: bool,
 }
 
@@ -353,9 +371,11 @@ impl Werk {
             dauer_pause: false,
             stillstand: Stillstand::default(),
             letzte: None,
+            letzte_messung: None,
+            zusatz: Vec::new(),
             verloren_seit: None,
             letzte_bewegung: (jetzt, [0.0; 3]),
-            naechste: [jetzt; 6],
+            naechste: [jetzt; 7],
             abschluss: false,
         }
     }
@@ -407,6 +427,7 @@ impl Werk {
         let z = geocom::anfrage(nr, tr, p);
         self.roh('>', &z);
         self.motor_an |= nr == rpc::MOT_START;
+        self.verwirf_zusatz(nr);
         let l = self.leitung.as_mut().ok_or_else(|| Fehler::Leitung("nicht verbunden".into()))?;
         l.senden(&z).map_err(Fehler::Leitung)?;
         Ok(tr)
@@ -532,6 +553,7 @@ impl Werk {
             }
             self.leitung = None;
             self.tracking = false;
+            self.letzte_messung = None;
             self.tracking_neu = false;
             self.joystick = None;
             self.angewandt = None;
@@ -618,7 +640,8 @@ impl Werk {
         if gesperrt {
             self.hinweis(LOCK_FEHLT);
         }
-        self.naechste = [Instant::now(); 6];
+        self.naechste = [Instant::now(); 7];
+        self.zusatz.clear();
         Ok(format!("{name}, Seriennummer {nummer}, Firmware {fw}{}", if lock { "" } else { ", ohne LOCK" }))
     }
 
@@ -709,6 +732,9 @@ impl Werk {
                 Err(e) => return Err(e),
             }
         }
+        if self.faellig(T_ZUSATZ, TAKT_ZUSATZ) {
+            self.lies_zusatz()?;
+        }
         if self.faellig(T_AKKU, TAKT_AKKU) {
             let a = self.versuch(rpc::CHECK_POWER, "")?.and_then(|a| a.daten.first()?.parse().ok());
             self.status(|s| s.akku = a);
@@ -757,8 +783,18 @@ impl Werk {
             self.starte_tracking()?;
         }
         let mut werte = Vec::new();
+        // Ein frischer Wert aus der laufenden Abfrage wird ohne neuen Befehl übernommen
+        if let Some((m, zeit)) = self.letzte_messung.take()
+            && zeit.elapsed() <= LIVE_HOECHSTALTER
+        {
+            self.roh('#', &format!("Messung: laufender Wert übernommen ({} ms alt)", zeit.elapsed().as_millis()));
+            werte.push(m);
+        }
         let bis = Instant::now() + ZEIT_MESSEN;
         while werte.len() < o.anzahl.clamp(1, 20) {
+            if !werte.is_empty() {
+                thread::sleep(TAKT);
+            }
             self.pruefe_abbruch()?;
             let m = match self.lies(geocom::RPC_TMC_GET_SIMPLE_MEA, "300,1", ZEIT_KURZ) {
                 Ok(m) => Some(m),
@@ -766,12 +802,7 @@ impl Werk {
                 Err(e) => return Err(e),
             };
             match m.filter(|m| gueltige_strecke(m).is_some() && m.hz_gon.is_some() && m.v_gon.is_some()) {
-                Some(m) => {
-                    werte.push(m);
-                    if werte.len() < o.anzahl {
-                        thread::sleep(TAKT);
-                    }
-                }
+                Some(m) => werte.push(m),
                 None if Instant::now() >= bis => return Err(Fehler::Text("Keine Strecke – Prisma anzielen.".into())),
                 None => thread::sleep(Duration::from_millis(100)),
             }
@@ -901,6 +932,7 @@ impl Werk {
             self.ruf(geocom::RPC_TMC_SET_EDM_MODE, &EDM_LAUFEND_ERSATZ.to_string())?;
         }
         self.tracking = true;
+        self.letzte_messung = None;
         self.ruf_mit(geocom::RPC_TMC_DO_MEASURE, "1,1", ZEIT_MESSEN)?;
         self.tracking_neu = false;
         self.stillstand.leeren();
@@ -912,6 +944,7 @@ impl Werk {
         if !self.tracking {
             return Ok(());
         }
+        self.letzte_messung = None;
         self.versuch(geocom::RPC_TMC_DO_MEASURE, "3,1")?;
         let edm = self.opt().vorgabe.modus.edm_programm();
         // Schlägt das Zurückstellen fehl, darf nicht mit dem Trackingprogramm gemessen werden
@@ -1025,6 +1058,9 @@ impl Werk {
             self.letzte_bewegung = (jetzt, p);
         }
         let live = Live { hz, v, s, zeit: jetzt };
+        if !self.verfolgt {
+            self.letzte_messung = Some((m, jetzt));
+        }
         self.letzte = Some(live.clone());
         self.status(|s| s.live = Some(live));
         Ok(())
@@ -1075,8 +1111,12 @@ impl Werk {
     fn bearbeite(&mut self, a: &Auftrag) -> Erg<()> {
         match a {
             Auftrag::Messen(zh) => {
+                let wartezeit = sperre(&self.g.angefordert).take().map_or(0, |t| t.elapsed().as_millis());
+                self.roh('#', &format!("Messen angefordert (wartete {wartezeit} ms)"));
                 let m = self.messe(*zh)?;
                 let _ = self.tx.send(Meldung::Messung(Box::new(Ok(m))));
+                self.roh('#', "Messung übergeben");
+                self.nach_messung(true);
             }
             Auftrag::Anfahren { hz, v, suchen } => {
                 let t = self.fahre_an(*hz, *v, *suchen)?;
@@ -1128,9 +1168,16 @@ impl Werk {
                 let _ = self.tx.send(Meldung::RohAntwort(nr, antwort));
                 // Der Befehl kann die Einstellungen verändert haben
                 self.angewandt = None;
+                self.zusatz.clear();
             }
-            Auftrag::Pruefung => self.pruefe_geraet()?,
-            Auftrag::TastenTest { icon_laeuft } => self.pruefe_taste(*icon_laeuft)?,
+            Auftrag::Pruefung => {
+                self.zusatz.clear();
+                self.pruefe_geraet()?;
+            }
+            Auftrag::TastenTest { icon_laeuft } => {
+                self.zusatz.clear();
+                self.pruefe_taste(*icon_laeuft)?;
+            }
         }
         Ok(())
     }
@@ -1305,23 +1352,26 @@ impl Werk {
         self.zustand(Zustand::Misst);
         // Ohne LOCK und ohne ATR: den aktuellen Wert der laufenden Messung übernehmen (wie iCON build)
         let mit_atr = o.atr_vor_messung && sperre(&self.g.status).hat_lock;
-        if !self.verfolgt && !mit_atr && self.dauer_gewuenscht() {
-            let ergebnis = self.messe_laufend(&o, zielhoehe);
-            if !matches!(ergebnis, Err(Fehler::Leitung(_))) {
-                let _ = self.versuch(if ergebnis.is_ok() { geocom::RPC_BMM_BEEP_NORMAL } else { geocom::RPC_BMM_BEEP_ALARM }, "");
-            }
-            return ergebnis;
-        }
-        self.stoppe_tracking()?;
-        let ergebnis = self.messe_stehend(&o, zielhoehe);
-        // Das Ergebnis geht vor: scheitert nur das Danach, wird es im nächsten Takt nachgeholt
-        if !matches!(ergebnis, Err(Fehler::Leitung(_))) {
-            if self.verfolgt && self.starte_tracking().is_err() {
-                self.tracking_neu = true;
-            }
-            let _ = self.versuch(if ergebnis.is_ok() { geocom::RPC_BMM_BEEP_NORMAL } else { geocom::RPC_BMM_BEEP_ALARM }, "");
+        let ergebnis = if !self.verfolgt && !mit_atr && self.dauer_gewuenscht() {
+            self.messe_laufend(&o, zielhoehe)
+        } else {
+            self.stoppe_tracking()?;
+            self.messe_stehend(&o, zielhoehe)
+        };
+        // Bei Erfolg folgen Piepton und Neustart des Trackings erst nach der Übergabe an die Oberfläche
+        if ergebnis.is_err() && !matches!(ergebnis, Err(Fehler::Leitung(_))) {
+            self.nach_messung(false);
         }
         ergebnis
+    }
+
+    /// Nach einer Messung: Tracking unter LOCK wieder starten, dann Piepton.
+    fn nach_messung(&mut self, gut: bool) {
+        // Das Ergebnis geht vor: scheitert nur das Danach, wird es im nächsten Takt nachgeholt
+        if self.verfolgt && !self.tracking && self.starte_tracking().is_err() {
+            self.tracking_neu = true;
+        }
+        let _ = self.versuch(if gut { geocom::RPC_BMM_BEEP_NORMAL } else { geocom::RPC_BMM_BEEP_ALARM }, "");
     }
 
     fn warte_auf_stillstand(&mut self, o: &Optionen) -> Erg<()> {
@@ -1367,13 +1417,46 @@ impl Werk {
         Ok(m)
     }
 
-    /// Neigung, Atmosphäre, EDM-Programm und Prismenkonstante zur Messung.
-    fn ergaenze_zusatzdaten(&mut self, m: &mut TachymeterMessung) -> Erg<()> {
-        for (nr, p) in [(geocom::RPC_TMC_GET_ANGLE1, "1"), (geocom::RPC_TMC_GET_ATM_CORR, ""), (geocom::RPC_TMC_GET_EDM_MODE, ""), (geocom::RPC_TMC_GET_PRISM_CORR, "")] {
-            let z = match self.lies(nr, p, ZEIT_KURZ) {
-                Ok(z) => z,
-                Err(Fehler::Rc(_) | Fehler::Zeit(_)) => continue,
+    /// Verwirft zwischengespeicherte Zusatzdaten, die der Befehl `nr` verändern kann.
+    fn verwirf_zusatz(&mut self, nr: i32) {
+        let betroffen: &[i32] = match nr {
+            geocom::RPC_TMC_SET_EDM_MODE => &[geocom::RPC_TMC_GET_EDM_MODE],
+            geocom::RPC_TMC_SET_ATM_CORR => &[geocom::RPC_TMC_GET_ATM_CORR],
+            geocom::RPC_TMC_SET_PRISM_CORR | rpc::SET_PRISM_TYPE | geocom::RPC_BAP_SET_TARGET_TYPE => &ZUSATZ_FEST,
+            _ => return,
+        };
+        self.zusatz.retain(|(n, _)| !betroffen.contains(n));
+    }
+
+    /// Liest die zwischengespeicherten Zusatzdaten neu (Ablehnung oder Schweigen des Geräts wird hingenommen).
+    fn lies_zusatz(&mut self) -> Erg<()> {
+        self.zusatz.clear();
+        for nr in ZUSATZ_FEST {
+            match self.lies(nr, "", ZEIT_KURZ) {
+                Ok(z) => self.zusatz.push((nr, z)),
+                Err(Fehler::Rc(_) | Fehler::Zeit(_)) => {}
                 Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    /// Neigung (je Messung) sowie Atmosphäre, EDM-Programm und Prismenkonstante (zwischengespeichert) zur Messung.
+    fn ergaenze_zusatzdaten(&mut self, m: &mut TachymeterMessung) -> Erg<()> {
+        for nr in std::iter::once(geocom::RPC_TMC_GET_ANGLE1).chain(ZUSATZ_FEST) {
+            let gespeichert = self.zusatz.iter().find(|(n, _)| *n == nr).map(|(_, z)| z.clone());
+            let z = match gespeichert {
+                Some(z) => z,
+                None => match self.lies(nr, if nr == geocom::RPC_TMC_GET_ANGLE1 { "1" } else { "" }, ZEIT_KURZ) {
+                    Ok(z) => {
+                        if nr != geocom::RPC_TMC_GET_ANGLE1 {
+                            self.zusatz.push((nr, z.clone()));
+                        }
+                        z
+                    }
+                    Err(Fehler::Rc(_) | Fehler::Zeit(_)) => continue,
+                    Err(e) => return Err(e),
+                },
             };
             m.rohdaten.push_str(&format!("{ROH_TRENNER}{}", z.rohdaten));
             match nr {
@@ -1940,6 +2023,25 @@ mod tests {
         assert!(m.bemerkung.contains("laufender"));
         // Keine neue Einzelmessung ausgelöst
         assert_eq!(w.lock().unwrap().protokoll.iter().filter(|z| z.contains(",2008,")).count(), start);
+    }
+
+    #[test]
+    fn zusatzdaten_werden_zwischengespeichert_und_piepton_folgt_der_uebergabe() {
+        let (d, w) = starte(Optionen { dauermessung: true, ..optionen() }, ohne_robotik);
+        warte(5, || d.status().live.is_some());
+        let zaehle = |rpc: &str| w.lock().unwrap().protokoll.iter().filter(|z| z.starts_with(&format!("%R1Q,{rpc},"))).count();
+        d.sende(Auftrag::Messen(1.5));
+        let erste = messung(&d).unwrap();
+        let atm = zaehle("2029");
+        let piep = zaehle("11003");
+        assert!(atm > 0 && piep > 0);
+        d.sende(Auftrag::Messen(1.5));
+        let zweite = messung(&d).unwrap();
+        // Atmosphäre, EDM-Programm und Prismenkonstante kommen beim zweiten Mal aus dem Zwischenspeicher
+        assert_eq!(zaehle("2029"), atm);
+        assert_eq!(zweite.edm_modus_roh, erste.edm_modus_roh);
+        assert_eq!(zweite.prismenkonstante_mm, erste.prismenkonstante_mm);
+        warte(2, || zaehle("11003") > piep);
     }
 
     #[test]
