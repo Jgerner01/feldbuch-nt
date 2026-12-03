@@ -157,6 +157,18 @@ enum Auswahl {
     Marker(usize),
 }
 
+/// Fangmodus des Punktfangs: nur Punkte und Eckpunkte (Vorgabe) oder die ganze Linie.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fangmodus {
+    Punkt,
+    Linie,
+}
+
+/// Linienhafte Entity (Linie, Bogen, Kreis, Polylinie): im Punktfang wird nur ihr Fangpunkt gewählt.
+fn ist_linienhaft(e: &DxfEntity) -> bool {
+    matches!(e.art, Art::Line { .. } | Art::Circle { .. } | Art::Arc { .. } | Art::LwPolyline { .. })
+}
+
 /// Wählt aus (Abstand [px], Treffer, Fangradius [px]) den nächsten Treffer innerhalb seines Fangradius.
 fn naechster_treffer(kandidaten: impl Iterator<Item = (f64, Auswahl, f64)>) -> Option<Auswahl> {
     kandidaten.filter(|(d, _, r)| d.is_finite() && d < r).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, a, _)| a)
@@ -274,6 +286,9 @@ pub struct DxfViewer {
     marker: Vec<DxfEntity>,
     punkt_index: Option<punktindex::PunktIndex>,
     snap_aktiv: bool,
+    fangmodus: Fangmodus,
+    /// Gefangener Punkt der letzten Auswahl (im Punktfang statt der ganzen Linie hervorgehoben).
+    auswahl_punkt: Option<(f64, f64)>,
     punkte_sichtbar: bool,
     dxf_sichtbar: bool,
     neupunkte_sichtbar: bool,
@@ -373,6 +388,8 @@ impl Default for DxfViewer {
             marker: Vec::new(),
             punkt_index: None,
             snap_aktiv: true,
+            fangmodus: Fangmodus::Punkt,
+            auswahl_punkt: None,
             punkte_sichtbar: true,
             dxf_sichtbar: true,
             neupunkte_sichtbar: true,
@@ -490,6 +507,7 @@ impl DxfViewer {
         self.gesehene_station_version = projekt.station_version;
 
         self.snap_aktiv = projekt.projektdaten.get_value("Einstellungen", "Snap") != Some("Inaktiv");
+        self.fangmodus = if projekt.projektdaten.get_value("Einstellungen", "Fangmodus") == Some("Linie") { Fangmodus::Linie } else { Fangmodus::Punkt };
         self.punkte_sichtbar = projekt.projektdaten.get_value("Einstellungen", "Katasterpunkte") != Some("Inaktiv");
         self.neupunkte_sichtbar = projekt.einstellungen.neupunkte_visible;
         self.residuen_sichtbar = projekt.einstellungen.residual_visible;
@@ -906,21 +924,42 @@ impl DxfViewer {
     /// Nächster Treffer zum Klickpunkt (audit.md D2): alle Kandidaten werden nach Bildschirmabstand verglichen,
     /// unabhängig von der Reihenfolge in der Datei. Marker haben einen größeren Fangradius, gewinnen aber nur,
     /// wenn sie tatsächlich am nächsten liegen.
+    /// Ist der Punktfang eingeschaltet (nur Punkte und Eckpunkte)?
+    fn punktfang(&self) -> bool {
+        self.snap_aktiv && self.fangmodus == Fangmodus::Punkt
+    }
+
+    /// Abstand für die Auswahl [m]: im Punktfang zählt bei Linien nur der Abstand zu ihrem Fangpunkt (Eckpunkt,
+    /// Endpunkt, Kreismitte), damit ein Klick auf die Linie zwischen zwei Eckpunkten nichts fängt.
+    fn fang_abstand(&self, e: &DxfEntity, wx: f64, wy: f64) -> f64 {
+        if self.punktfang() && ist_linienhaft(e) {
+            let (x, y) = e.snap_point(wx, wy);
+            (x - wx).hypot(y - wy)
+        } else {
+            e.distance_to(wx, wy)
+        }
+    }
+
+    /// Wird die gewählte Entity als Ganzes hervorgehoben? Im Punktfang bei Linien nur der gefangene Punkt.
+    fn hebt_ganz_hervor(&self, e: &DxfEntity) -> bool {
+        !(self.punktfang() && ist_linienhaft(e))
+    }
+
     fn pick(&self, welt: (f64, f64)) -> Option<Auswahl> {
         let (wx, wy) = welt;
         // (Abstand [px], Treffer, Fangradius [px])
         let mut kandidaten: Vec<(f64, Auswahl, f64)> = Vec::new();
         for (i, e) in self.overlay.iter().enumerate() {
-            kandidaten.push((e.distance_to(wx, wy), Auswahl::Overlay(i), PICK_RADIUS_PX));
+            kandidaten.push((self.fang_abstand(e, wx, wy), Auswahl::Overlay(i), PICK_RADIUS_PX));
         }
         if self.neupunkte_sichtbar {
             for (i, e) in self.neupunkte.iter().enumerate() {
-                kandidaten.push((e.distance_to(wx, wy), Auswahl::Neupunkt(i), PICK_RADIUS_PX));
+                kandidaten.push((self.fang_abstand(e, wx, wy), Auswahl::Neupunkt(i), PICK_RADIUS_PX));
             }
         }
         for (l, layer) in self.import_layer.iter().enumerate().filter(|(_, l)| l.sichtbar) {
             for (i, e) in layer.entities.iter().enumerate() {
-                kandidaten.push((e.distance_to(wx, wy), Auswahl::Import(l, i), PICK_RADIUS_PX));
+                kandidaten.push((self.fang_abstand(e, wx, wy), Auswahl::Import(l, i), PICK_RADIUS_PX));
             }
         }
         if self.dxf_sichtbar {
@@ -928,7 +967,7 @@ impl DxfViewer {
                 if e.ist_insert() && !self.punkte_sichtbar {
                     continue;
                 }
-                kandidaten.push((e.distance_to(wx, wy), Auswahl::Zeichnung(i), PICK_RADIUS_PX));
+                kandidaten.push((self.fang_abstand(e, wx, wy), Auswahl::Zeichnung(i), PICK_RADIUS_PX));
             }
         }
         if self.marker_sichtbar {

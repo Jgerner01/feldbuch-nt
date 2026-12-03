@@ -115,6 +115,8 @@ pub(super) fn knopfbild(name: &str) -> egui::ImageSource<'static> {
         "zoom_out" => include_image!("../../../icons/btn_zoom_minus.png"),
         "fit" => include_image!("../../../icons/btn_einpassen.png"),
         "snap" => include_image!("../../../icons/btn_punktfang.png"),
+        "fang_punkt" => include_image!("../../../icons/btn_fang_punkt.png"),
+        "fang_linie" => include_image!("../../../icons/btn_fang_linie.png"),
         "points" => include_image!("../../../icons/btn_katasterpunkte.png"),
         "dxf_toggle" => include_image!("../../../icons/btn_dxf_anzeige.png"),
         "new" => include_image!("../../../icons/btn_dxf_leeren.png"),
@@ -359,27 +361,50 @@ impl DxfViewer {
                 }
                 ui.add_space(6.0);
 
-                // Punktfang und Katasterpunkte
+                // Fang (Punktfang oder Linienfang) und Katasterpunkte
                 let snap = zust(AKTIV_FARBEN, self.snap_aktiv);
-                let snap_tip = format!("Punktfang (Snap) – aktuell {}", if self.snap_aktiv { "EIN" } else { "AUS" });
+                let an_aus = |an: bool| if an { "EIN" } else { "AUS" };
+                let punkt_an = self.snap_aktiv && self.fangmodus == Fangmodus::Punkt;
+                let linie_an = self.snap_aktiv && self.fangmodus == Fangmodus::Linie;
+                let punkt_tip = format!("Punktfang: nur Punkte und Eckpunkte fangen, die Linie wird nicht markiert – aktuell {}", an_aus(punkt_an));
+                let linie_tip = format!("Linienfang: ganze Linie bzw. Polylinie wählen, Fangpunkt ist der nächste Eckpunkt – aktuell {}", an_aus(linie_an));
+                let fang_haupt = if self.fangmodus == Fangmodus::Linie { "fang_linie" } else { "fang_punkt" };
                 let pk = zust(AKTIV_FARBEN, self.punkte_sichtbar);
                 let pk_tip = format!("Katasterpunkte – aktuell {}", if self.punkte_sichtbar { "EIN" } else { "AUS" });
                 let fang = gruppenknopf(
                     ui,
                     "fang",
-                    "snap",
+                    fang_haupt,
                     snap,
                     true,
-                    &[eintrag("snap", snap, &snap_tip, true), eintrag("points", pk, &pk_tip, true)],
+                    &[
+                        eintrag("fang_punkt", zust(AKTIV_FARBEN, punkt_an), &punkt_tip, true),
+                        eintrag("fang_linie", zust(AKTIV_FARBEN, linie_an), &linie_tip, true),
+                        eintrag("points", pk, &pk_tip, true),
+                    ],
                 );
                 match fang {
-                    Some(0) => {
-                        self.snap_aktiv = !self.snap_aktiv;
+                    Some(k @ (0 | 1)) => {
+                        // Gewählter Modus: einschalten bzw. umschalten; ein erneuter Klick auf den aktiven Modus schaltet den Fang aus
+                        let modus = if k == 0 { Fangmodus::Punkt } else { Fangmodus::Linie };
+                        if self.snap_aktiv && self.fangmodus == modus {
+                            self.snap_aktiv = false;
+                        } else {
+                            self.snap_aktiv = true;
+                            self.fangmodus = modus;
+                        }
+                        self.snap_punkt = None;
+                        self.status = match (self.snap_aktiv, self.fangmodus) {
+                            (false, _) => "Fang ausgeschaltet".to_string(),
+                            (true, Fangmodus::Punkt) => "Punktfang: nur Punkte und Eckpunkte".to_string(),
+                            (true, Fangmodus::Linie) => "Linienfang: ganze Linie bzw. Polylinie".to_string(),
+                        };
                         if frei {
                             let _ = projekt.projektdaten.set_value("Einstellungen", "Snap", if self.snap_aktiv { "Aktiv" } else { "Inaktiv" });
+                            let _ = projekt.projektdaten.set_value("Einstellungen", "Fangmodus", if self.fangmodus == Fangmodus::Linie { "Linie" } else { "Punkt" });
                         }
                     }
-                    Some(1) => {
+                    Some(2) => {
                         self.punkte_sichtbar = !self.punkte_sichtbar;
                         if frei {
                             let _ = projekt.projektdaten.set_value("Einstellungen", "Katasterpunkte", if self.punkte_sichtbar { "Aktiv" } else { "Inaktiv" });
@@ -738,7 +763,7 @@ impl DxfViewer {
                     if !self.entity_im_bild(e, &cache.bounds[i], &sicht, klein_px, bewegung) {
                         continue;
                     }
-                    let ausgewaehlt = self.auswahl == Some(Auswahl::Zeichnung(i));
+                    let ausgewaehlt = self.auswahl == Some(Auswahl::Zeichnung(i)) && self.hebt_ganz_hervor(e);
                     let (f, b) = if ausgewaehlt {
                         (AUSWAHL_FARBE, 2.0)
                     } else {
@@ -752,7 +777,7 @@ impl DxfViewer {
             self.zeichne_zielstrahlen(&maler, &a, projekt);
         }
         for (e, farbe, auswahl) in self.weitere_entities() {
-            zeichne(e, farbe, 1.0, auswahl.is_some() && self.auswahl == auswahl);
+            zeichne(e, farbe, 1.0, auswahl.is_some() && self.auswahl == auswahl && self.hebt_ganz_hervor(e));
         }
         if !bewegung {
             self.zeichne_transformationspunkte(&maler, &a, projekt);
@@ -800,6 +825,15 @@ impl DxfViewer {
             maler.line_segment([Pos2::new(sp.x + s, sp.y), Pos2::new(sp.x + s + 4.0, sp.y)], stift);
             maler.line_segment([Pos2::new(sp.x, sp.y - s - 4.0), Pos2::new(sp.x, sp.y - s)], stift);
             maler.line_segment([Pos2::new(sp.x, sp.y + s), Pos2::new(sp.x, sp.y + s + 4.0)], stift);
+        }
+
+        // Punktfang: statt der ganzen Linie wird nur der gefangene Punkt markiert
+        if let (Some(e), Some((px, py))) = (self.auswahl.and_then(|s| self.entity(s)), self.auswahl_punkt)
+            && !self.hebt_ganz_hervor(e)
+        {
+            let p = a.zu_bildschirm(px, py);
+            maler.circle_stroke(p, 7.0, Stroke::new(2.5, AUSWAHL_FARBE));
+            maler.circle_filled(p, 2.5, AUSWAHL_FARBE);
         }
 
         // Lösch-Auswahlrechteck
@@ -1013,6 +1047,7 @@ impl DxfViewer {
                     Some(e) => e.nearest_point(wx, wy),
                     None => (wx, wy),
                 };
+                self.auswahl_punkt = Some(punkt);
                 self.punkt_gewaehlt(projekt, punkt);
             }
         }
@@ -1579,6 +1614,29 @@ mod tests {
         let mittel = linie(10.0, 10.0, 11.5, 10.0);
         assert!(v.entity_im_bild(&mittel, &rahmen(&mittel), &sicht, KLEIN_PX, false));
         assert!(!v.entity_im_bild(&mittel, &rahmen(&mittel), &sicht, KLEIN_PX_BEWEGUNG, true));
+    }
+
+    #[test]
+    fn punktfang_faengt_nur_eckpunkte_linienfang_die_ganze_polylinie() {
+        let mut v = DxfViewer::default();
+        v.scale = 1.0;
+        v.dxf_sichtbar = true;
+        let pl = DxfEntity { layer: "0".into(), farbe: None, art: Art::LwPolyline { punkte: vec![(0.0, 0.0), (100.0, 0.0), (100.0, 100.0)], geschlossen: false } };
+        v.entities = vec![pl];
+        // Vorgabe: Punktfang
+        assert!(v.snap_aktiv && v.fangmodus == Fangmodus::Punkt);
+        // Klick mitten auf die Kante: im Punktfang kein Treffer, nahe am Eckpunkt schon
+        assert_eq!(v.pick((50.0, 1.0)), None);
+        assert_eq!(v.pick((99.0, 2.0)), Some(Auswahl::Zeichnung(0)));
+        assert!(!v.hebt_ganz_hervor(&v.entities[0]), "im Punktfang wird nur der Punkt markiert");
+        // Linienfang: die Kante wird getroffen und die Polylinie als Ganzes markiert
+        v.fangmodus = Fangmodus::Linie;
+        assert_eq!(v.pick((50.0, 1.0)), Some(Auswahl::Zeichnung(0)));
+        assert!(v.hebt_ganz_hervor(&v.entities[0]));
+        // Punkte (z. B. Grenzpunkte) werden im Punktfang weiter ganz markiert
+        let punkt = DxfEntity { layer: "0".into(), farbe: None, art: Art::Point { x: 5.0, y: 5.0 } };
+        v.fangmodus = Fangmodus::Punkt;
+        assert!(v.hebt_ganz_hervor(&punkt));
     }
 
     #[test]
