@@ -1,5 +1,5 @@
-// Zweck:    DXF-Leser: liest Gruppencode/Wert-Paare und extrahiert LINE, CIRCLE, ARC, LWPOLYLINE, POINT,
-//           TEXT/MTEXT und INSERT (wie die Originalversion; andere Entities werden ignoriert)
+// Zweck:    DXF-Leser: liest Gruppencode/Wert-Paare und extrahiert LINE, CIRCLE, ARC, LWPOLYLINE, POLYLINE (mit
+//           VERTEX, z. B. 3D-Polylinien), POINT, TEXT/MTEXT und INSERT (andere Entities werden ignoriert)
 // Hardware: keine
 // Autor:    Johann Gerner
 
@@ -91,7 +91,51 @@ fn lese_gruppen(text: &str) -> Vec<(i32, String)> {
 }
 
 fn parse_entities(gruppen: &[(i32, String)]) -> Vec<DxfEntity> {
-    entity_bloecke(gruppen).into_iter().filter_map(|(typ, props)| parse_entity(typ, props)).collect()
+    let bloecke = entity_bloecke(gruppen);
+    let mut ergebnis = Vec::new();
+    let mut i = 0;
+    while i < bloecke.len() {
+        let (typ, props) = bloecke[i];
+        i += 1;
+        if typ == "POLYLINE" {
+            // Klassische (2D/3D-)Polylinie: die Punkte folgen als VERTEX bis SEQEND
+            let start = i;
+            while i < bloecke.len() && bloecke[i].0 == "VERTEX" {
+                i += 1;
+            }
+            let vertices = &bloecke[start..i];
+            if i < bloecke.len() && bloecke[i].0 == "SEQEND" {
+                i += 1;
+            }
+            ergebnis.extend(parse_polyline(props, vertices));
+        } else if let Some(e) = parse_entity(typ, props) {
+            ergebnis.push(e);
+        }
+    }
+    ergebnis
+}
+
+/// POLYLINE mit ihren VERTEX-Einträgen (z. B. 3D-Polylinien mit Höhen aus einem DGM) als Polylinie für die Ansicht.
+/// Netze (Polyface/Polygonnetz) und Spline-Stützpunkte werden übergangen.
+fn parse_polyline(props: &[(i32, String)], vertices: &[(&str, &[(i32, String)])]) -> Option<DxfEntity> {
+    let flags = |p: &[(i32, String)]| hole(p, 70).and_then(|t| t.trim().parse::<i32>().ok()).unwrap_or(0);
+    let pl_flags = flags(props);
+    if pl_flags & (16 | 64) != 0 {
+        return None;
+    }
+    let punkte: Vec<(f64, f64)> = vertices
+        .iter()
+        .filter(|(_, v)| flags(v) & 16 == 0)
+        .filter_map(|(_, v)| Some((hole(v, 10).map(parse_zahl)?, hole(v, 20).map(parse_zahl)?)))
+        .collect();
+    if punkte.is_empty() {
+        return None;
+    }
+    Some(DxfEntity {
+        layer: hole(props, CODE_LAYER).unwrap_or("0").to_string(),
+        farbe: aci_farbe(props),
+        art: Art::LwPolyline { punkte, geschlossen: pl_flags & 1 != 0 },
+    })
 }
 
 /// Zerlegt den ENTITIES-Abschnitt in (Typ, Gruppencodes) je Entity.
@@ -254,6 +298,28 @@ mod tests {
             _ => panic!("Polylinie erwartet"),
         }
         assert!(matches!(e[2].art, Art::Insert { x, y, .. } if x == 5.0 && y == 6.0));
+    }
+
+    #[test]
+    fn polyline_mit_vertex_wird_gelesen() {
+        // 3D-Polylinie wie nach dem Ergänzen von Höhen aus einem DGM, danach eine Linie
+        let text = "0\nSECTION\n2\nENTITIES\n0\nPOLYLINE\n8\ngebaeude_Umring\n66\n1\n10\n0.0\n20\n0.0\n30\n0.0\n70\n9\n\
+            0\nVERTEX\n8\ngebaeude_Umring\n10\n1.0\n20\n2.0\n30\n519.1\n70\n32\n\
+            0\nVERTEX\n8\ngebaeude_Umring\n10\n3.0\n20\n4.0\n30\n519.2\n70\n32\n\
+            0\nVERTEX\n8\ngebaeude_Umring\n10\n5.0\n20\n6.0\n30\n519.3\n70\n32\n\
+            0\nSEQEND\n8\ngebaeude_Umring\n0\nLINE\n8\nx\n10\n0\n20\n0\n11\n1\n21\n1\n\
+            0\nPOLYLINE\n8\nnetz\n70\n64\n0\nVERTEX\n10\n1\n20\n1\n70\n192\n0\nSEQEND\n0\nENDSEC\n0\nEOF\n";
+        let e = parse_entities(&lese_gruppen(text));
+        assert_eq!(e.len(), 2, "Polylinie und Linie; das Netz wird übergangen");
+        assert_eq!(e[0].layer, "gebaeude_Umring");
+        match &e[0].art {
+            Art::LwPolyline { punkte, geschlossen } => {
+                assert_eq!(punkte, &vec![(1.0, 2.0), (3.0, 4.0), (5.0, 6.0)]);
+                assert!(*geschlossen);
+            }
+            _ => panic!("Polylinie erwartet"),
+        }
+        assert!(matches!(e[1].art, Art::Line { .. }));
     }
 
     #[test]
