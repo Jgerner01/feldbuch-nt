@@ -476,6 +476,7 @@ pub fn fuehre_aus(argumente: &[String]) {
     let ergebnis = warte_auf_ende(pid).and_then(|()| anwenden(&quelle, &ziel, WARTEZEIT_STANDARD_MS));
     if let Err(fehler) = ergebnis {
         crate::grundlagen::fehler_log::log("Update", &fehler);
+        #[cfg(not(target_os = "android"))]
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
             .set_title("Update fehlgeschlagen")

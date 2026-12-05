@@ -106,7 +106,7 @@ pub fn letztes_protokoll(verzeichnis: &Path, praefix: &str) -> Option<PathBuf> {
 
 /// Öffnet eine Datei mit dem Standardprogramm.
 pub fn oeffne(pfad: &Path) -> Result<(), String> {
-    std::process::Command::new("cmd").args(["/C", "start", ""]).arg(pfad).spawn().map(|_| ()).map_err(|e| format!("Datei konnte nicht geöffnet werden: {e}"))
+    crate::plattform::oeffne_datei(pfad)
 }
 
 // ── Gemeinsame Formatierung ──────────────────────────────────────────────────

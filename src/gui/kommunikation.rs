@@ -56,7 +56,9 @@ struct AnalyseZustand {
 /// Maske der Kommunikation.
 #[derive(Default)]
 pub struct KommunikationAnsicht {
-    ports: Vec<String>,
+    ports: Vec<crate::plattform::PortInfo>,
+    /// Hinweise der letzten Gerätesuche (Android: Berechtigung fehlt, Bluetooth aus …)
+    port_hinweise: Vec<String>,
     geladen: bool,
     befehl: String,
     meldung: String,
@@ -70,6 +72,11 @@ pub struct KommunikationAnsicht {
 }
 
 impl KommunikationAnsicht {
+    /// Sucht die angebotenen Schnittstellen neu.
+    fn lade_ports(&mut self, berechtigung_anfragen: bool) {
+        (self.ports, self.port_hinweise) = verfuegbare_ports(berechtigung_anfragen);
+    }
+
     /// Zeichnet die Maske; liefert `true`, wenn sie geschlossen werden soll.
     pub fn zeichne(
         &mut self,
@@ -101,9 +108,9 @@ impl KommunikationAnsicht {
     ) -> bool {
         if !self.geladen {
             self.geladen = true;
-            self.ports = verfuegbare_ports();
+            self.lade_ports(false);
             if geraet.einstellung.port.is_empty() {
-                geraet.einstellung.port = self.ports.first().cloned().unwrap_or_default();
+                geraet.einstellung.port = self.ports.first().map(|p| p.name.clone()).unwrap_or_default();
             }
         }
         geraet.aktualisiere();
@@ -312,22 +319,32 @@ impl KommunikationAnsicht {
             ui.set_width(ui.available_width());
             ui.strong("Bluetooth / Schnittstelle");
             let verbunden = geraet.ist_verbunden();
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Schnittstelle:");
                 ui.add_enabled_ui(!verbunden, |ui| {
+                    let anzeige = if geraet.einstellung.port.is_empty() {
+                        "– Kein COM-Port gefunden –".to_string()
+                    } else {
+                        crate::plattform::port_anzeige(&self.ports, &geraet.einstellung.port)
+                    };
                     egui::ComboBox::from_id_salt("comport")
-                        .width(270.0)
-                        .selected_text(if geraet.einstellung.port.is_empty() { "– Kein COM-Port gefunden –" } else { geraet.einstellung.port.as_str() })
+                        .width(270.0_f32.min(ui.available_width()))
+                        .selected_text(anzeige)
                         .show_ui(ui, |ui| {
                             for p in &self.ports {
-                                ui.selectable_value(&mut geraet.einstellung.port, p.clone(), p);
+                                ui.selectable_value(&mut geraet.einstellung.port, p.name.clone(), &p.beschreibung);
                             }
                         });
                 });
                 if ui.button("↻ Aktualisieren").clicked() {
-                    self.ports = verfuegbare_ports();
-                    self.meldung = "Liste aktualisiert.".to_string();
-                    self.fehler = false;
+                    self.lade_ports(true);
+                    if self.port_hinweise.is_empty() {
+                        self.meldung = "Liste aktualisiert.".to_string();
+                        self.fehler = false;
+                    } else {
+                        self.meldung = self.port_hinweise.join("\n");
+                        self.fehler = true;
+                    }
                 }
             });
             ui.add_space(6.0);
@@ -472,7 +489,7 @@ impl KommunikationAnsicht {
                     .fill(Color32::from_rgb(50, 120, 70))
                     .min_size(Vec2::new(220.0, 40.0));
                 if ui.add(knopf).clicked() {
-                    let ergebnis = std::process::Command::new("cmd").args(["/C", "start", "", "ms-settings:bluetooth"]).spawn();
+                    let ergebnis = crate::plattform::bluetooth_einstellungen();
                     match ergebnis {
                         Ok(_) => {
                             self.meldung = "Füge ein Gerät in den Windows-Einstellungen hinzu. Klicke dann auf 'Aktualisieren'.".to_string();

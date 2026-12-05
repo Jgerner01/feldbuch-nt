@@ -176,7 +176,7 @@ impl KoordTransformationAnsicht {
     // ── Import ────────────────────────────────────────────────────────────────
 
     fn importiere(&mut self, quelle: bool, nur_csv: bool) {
-        let mut dialog = rfd::FileDialog::new().set_title(if nur_csv { "CSV-Datei importieren" } else { "KOR-Datei importieren" });
+        let mut dialog = crate::plattform::Dateidialog::new().set_title(if nur_csv { "CSV-Datei importieren" } else { "KOR-Datei importieren" });
         dialog = if nur_csv { dialog.add_filter("CSV-Datei", &["csv"]) } else { dialog.add_filter("KOR / KOR-CSV", &["kor", "csv"]) };
         let Some(pfad) = dialog.add_filter("Alle Dateien", &["*"]).pick_file() else {
             return;
@@ -341,7 +341,7 @@ impl KoordTransformationAnsicht {
         if punkte.is_empty() {
             return;
         }
-        let mut dialog = rfd::FileDialog::new().set_title("Transformierte Punkte speichern").add_filter("KOR-Datei", &["kor"]).set_file_name("Transformiert.kor");
+        let mut dialog = crate::plattform::Dateidialog::new().set_title("Transformierte Punkte speichern").add_filter("KOR-Datei", &["kor"]).set_file_name("Transformiert.kor");
         if projekt.einstellungen.ist_geladen() {
             dialog = dialog.set_directory(&projekt.einstellungen.projekt_verzeichnis);
         }

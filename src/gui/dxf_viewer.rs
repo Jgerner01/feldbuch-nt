@@ -60,6 +60,10 @@ const GETRENNT_KNOPF_BREITE: f32 = 54.0;
 const STATUS_LABEL_BREITE: f32 = 480.0;
 /// Fensterstartgröße des Viewers.
 const FENSTER_GROESSE: [f32; 2] = [1200.0, 780.0];
+/// Unter dieser Viewerbreite [Punkte] (Telefon im Hochformat) lassen sich die Leisten seitlich verschieben.
+const SCHMAL_AB: f32 = 760.0;
+/// Breite der Robotik-, Auswahl- und PDF-Leiste beim seitlichen Blättern [Punkte].
+const LEISTE_BEDARF_SCHMAL: f32 = 1000.0;
 /// Zoomfaktor der Zoom-Knöpfe.
 const ZOOM_KNOPF_FAKTOR: f64 = 1.5;
 /// Zoomfaktor pro Mausradraste.
@@ -340,6 +344,8 @@ pub struct DxfViewer {
     /// Werkzeugleiste schmal bzw. zweizeilig (schmaler Bildschirm).
     toolbar_kompakt: bool,
     toolbar_zweizeilig: bool,
+    /// Gemessener Platzbedarf von Werkzeug-, GNSS- und Statusleiste [Punkte] (für seitliches Blättern)
+    leisten_bedarf: [f32; 3],
     /// Messquelle zwischen GNSS und Tachymeter wechseln (vor dem nächsten Bild)
     messquelle_wechseln: bool,
     /// Zwischenspeicher für Umschließungsrechtecke und Farben der DXF-Zeichnung.
@@ -432,6 +438,7 @@ impl Default for DxfViewer {
             mess_taste: false,
             toolbar_kompakt: false,
             toolbar_zweizeilig: false,
+            leisten_bedarf: [0.0; 3],
             messquelle_wechseln: false,
             zeichen_cache: std::cell::RefCell::new(ZeichenCache::default()),
             bewegung_bis: None,
@@ -1007,7 +1014,7 @@ impl DxfViewer {
             .with_title(self.fenstertitel())
             .with_inner_size(super::bildschirmfoto::fenstergroesse().unwrap_or(FENSTER_GROESSE))
             .with_min_inner_size([760.0, 420.0]);
-        ctx.show_viewport_immediate(id, builder, |ui, _klasse| {
+        crate::plattform::zeige_viewport(ctx, id, builder, |ui, schliessen_wunsch| {
             if !self.startgroesse_gesetzt && super::bildschirmfoto::fenstergroesse().is_none() {
                 self.startgroesse_gesetzt = super::setze_startgroesse_fenster(ui.ctx());
             }
@@ -1052,7 +1059,7 @@ impl DxfViewer {
             let ruhe = !(geraet.ist_verbunden() || geraet.verbindet() || geraet.beschaeftigt() || (self.gnss.aktiv && self.gnss.status.connected));
             ui.ctx().request_repaint_after(if ruhe { REPAINT_INTERVALL_RUHE } else { REPAINT_INTERVALL });
 
-            if ui.ctx().input(|i| i.viewport().close_requested()) {
+            if schliessen_wunsch {
                 if self.ist_auswahl() {
                     self.auswahl_schliessen_angefragt(ui.ctx());
                 } else {
@@ -1135,35 +1142,49 @@ impl DxfViewer {
 
     fn zeichne(&mut self, ui: &mut egui::Ui, projekt: &mut Projekt, geraet: &mut Geraet) {
         self.mess_taste = Self::nimm_mess_taste(ui.ctx());
-        // Fensterhintergrund
-        let voll = ui.max_rect();
+        // Fensterhintergrund (nur der freie Bereich: unter Android steht darüber die Kopfzeile mit „Schließen“)
+        let voll = ui.available_rect_before_wrap();
         ui.painter().rect_filled(voll, 0.0, FENSTER_FARBE);
 
         // Im Auswahlmodus sind Messen, Berechnen und Import gesperrt (ausgegraut)
         let frei = !self.ist_auswahl();
+        // Auf schmalen Bildschirmen (Telefon im Hochformat) sind die Leisten breiter als der Viewer: Sie behalten
+        // ihre Breite und lassen sich mit dem Finger seitlich verschieben; die Zeichenfläche bleibt voll sichtbar.
+        let bedarf = self.leisten_bedarf;
+        let zeile = ui.spacing().interact_size.y + 8.0;
         egui::Panel::top("dxf_toolbar")
             .exact_size(self.toolbar_hoehe())
             .frame(egui::Frame::new().fill(TOOLBAR_FARBE))
             .show(ui, |ui| {
+                let hoehe = ui.available_height();
                 if self.gnss.aktiv {
-                    self.zeichne_toolbar_gnss(ui, projekt);
+                    blaetter_leiste(ui, "gnss", bedarf[1], hoehe, |ui| self.zeichne_toolbar_gnss(ui, projekt));
                 } else {
-                    ui.add_enabled_ui(frei, |ui| self.zeichne_toolbar(ui, projekt, geraet));
+                    blaetter_leiste(ui, "toolbar", bedarf[0], hoehe, |ui| {
+                        ui.add_enabled_ui(frei, |ui| self.zeichne_toolbar(ui, projekt, geraet));
+                    });
                 }
             });
         if frei && !self.gnss.aktiv && geraet.hat_zielverfolgung() {
-            egui::Panel::top("dxf_robotik").show(ui, |ui| super::robotik::leiste(ui, geraet));
+            egui::Panel::top("dxf_robotik").show(ui, |ui| blaetter_leiste(ui, "robotik", LEISTE_BEDARF_SCHMAL, zeile, |ui| super::robotik::leiste(ui, geraet)));
         }
         if !frei {
             egui::Panel::top("dxf_auswahl_leiste")
                 .frame(egui::Frame::new().fill(auswahl::LEISTE_FARBE).inner_margin(egui::Margin::symmetric(8, 6)))
-                .show(ui, |ui| self.zeichne_auswahl_leiste(ui));
+                .show(ui, |ui| blaetter_leiste(ui, "auswahl", LEISTE_BEDARF_SCHMAL, zeile, |ui| self.zeichne_auswahl_leiste(ui)));
         }
 
         egui::Panel::bottom("dxf_status")
             .exact_size(STATUS_HOEHE)
             .frame(egui::Frame::new().fill(STATUS_FARBE))
-            .show(ui, |ui| if frei { self.zeichne_statusleiste(ui, projekt) } else { self.zeichne_auswahl_status(ui) });
+            .show(ui, |ui| {
+                let hoehe = ui.available_height();
+                if frei {
+                    blaetter_leiste(ui, "status", bedarf[2], hoehe, |ui| self.zeichne_statusleiste(ui, projekt));
+                } else {
+                    blaetter_leiste(ui, "auswahl_status", LEISTE_BEDARF_SCHMAL, hoehe, |ui| self.zeichne_auswahl_status(ui));
+                }
+            });
 
         egui::Panel::right("dxf_seite")
             .exact_size(SEITE_BREITE)
@@ -1171,7 +1192,7 @@ impl DxfViewer {
             .show(ui, |ui| self.zeichne_seitenleiste(ui, projekt));
 
         if self.pdf_mitte.is_some() {
-            egui::Panel::top("dxf_pdf").show(ui, |ui| self.pdf_leiste(ui, projekt));
+            egui::Panel::top("dxf_pdf").show(ui, |ui| blaetter_leiste(ui, "pdf", LEISTE_BEDARF_SCHMAL, zeile, |ui| self.pdf_leiste(ui, projekt)));
         }
 
         egui::CentralPanel::default()
@@ -1241,6 +1262,7 @@ impl DxfViewer {
             .inner
         };
         // Der Platzbedarf hängt nicht von der Zeilenzahl ab: kein Hin- und Herspringen
+        self.leisten_bedarf[0] = rechts + links + TOOLBAR_LUECKE;
         let zwei = breite < rechts + links + TOOLBAR_LUECKE;
         if zwei != self.toolbar_zweizeilig {
             self.toolbar_zweizeilig = zwei;
@@ -1497,4 +1519,25 @@ Stationierung", Color32::from_rgb(42, 130, 65), Color32::from_rgb(28, 100, 45), 
             self.instr_hoehe_geaendert(projekt);
         }
     }
+}
+
+/// Leiste auf schmalem Bildschirm: Ist der Viewer schmaler als `SCHMAL_AB` und braucht die Leiste mehr als die
+/// verfügbare Breite, wird sie in der Breite `bedarf` gezeichnet und lässt sich mit dem Finger seitlich verschieben.
+fn blaetter_leiste<R>(ui: &mut egui::Ui, id: &str, bedarf: f32, hoehe: f32, inhalt: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let breite = ui.available_width();
+    if breite >= SCHMAL_AB || bedarf <= breite {
+        return inhalt(ui);
+    }
+    egui::ScrollArea::horizontal()
+        .id_salt(("dxf_leiste", id))
+        .auto_shrink([false, true])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(ui, |ui| {
+            ui.allocate_ui_with_layout(Vec2::new(bedarf, hoehe), Layout::left_to_right(Align::Center), |ui| {
+                ui.set_min_size(Vec2::new(bedarf, hoehe));
+                inhalt(ui)
+            })
+            .inner
+        })
+        .inner
 }

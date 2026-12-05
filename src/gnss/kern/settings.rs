@@ -210,10 +210,7 @@ pub fn load_password(user: &str) -> Option<String> {
     if user.is_empty() {
         return None;
     }
-    keyring::Entry::new(KEYRING_SERVICE, user)
-        .ok()?
-        .get_password()
-        .ok()
+    crate::plattform::passwort_laden(KEYRING_SERVICE, user)
 }
 
 /// SAPOS-Passwort aus dem Tresor-Eintrag des eigenständigen Programms.
@@ -221,19 +218,14 @@ pub fn load_original_password(user: &str) -> Option<String> {
     if user.is_empty() {
         return None;
     }
-    keyring::Entry::new(KEYRING_SERVICE_ORIGINAL, user)
-        .ok()?
-        .get_password()
-        .ok()
+    crate::plattform::passwort_laden(KEYRING_SERVICE_ORIGINAL, user)
 }
 
 pub fn save_password(user: &str, password: &str) -> Result<()> {
     if user.is_empty() || password.is_empty() {
         return Ok(());
     }
-    keyring::Entry::new(KEYRING_SERVICE, user)?
-        .set_password(password)
-        .context("Passwort konnte nicht in Windows gespeichert werden")
+    crate::plattform::passwort_speichern(KEYRING_SERVICE, user, password)
 }
 
 #[cfg(test)]

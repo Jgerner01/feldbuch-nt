@@ -16,8 +16,12 @@ fn benutzer_basis_speicher() -> &'static Mutex<PathBuf> {
     BASIS.get_or_init(|| Mutex::new(basis()))
 }
 
-/// Verzeichnis der laufenden EXE.
+/// Verzeichnis der laufenden EXE. Unter Android (keine EXE, Systemordner schreibgeschützt) der für den PC
+/// sichtbare App-Speicher.
 pub fn basis() -> PathBuf {
+    if crate::plattform::ANDROID {
+        return std::env::var_os("USERPROFILE").map_or_else(|| PathBuf::from("."), PathBuf::from);
+    }
     std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf))

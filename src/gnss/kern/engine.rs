@@ -78,11 +78,14 @@ impl Engine {
 
         let (reader, replay_speed): (Box<dyn Read + Send>, Option<f64>) = match source {
             Source::Serial { device, baud } => {
-                let port = serialport::new(&device, baud)
-                    .timeout(SERIAL_TIMEOUT)
-                    .open()
-                    .with_context(|| format!("Schnittstelle {device} nicht zu öffnen"))?;
-                let mut writer = port.try_clone()?;
+                let port = crate::plattform::oeffne_port(&crate::plattform::PortParameter::einfach(
+                    &device,
+                    baud,
+                    SERIAL_TIMEOUT,
+                ))
+                .map_err(anyhow::Error::msg)
+                .with_context(|| format!("Schnittstelle {device} nicht zu öffnen"))?;
+                let mut writer = port.klonen()?;
                 let (st, sp, nt) = (state.clone(), stop.clone(), notify.clone());
                 // einziger Schreiber: Konfiguration und Korrekturdaten mischen sich nicht
                 threads.push(thread::spawn(move || {

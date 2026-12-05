@@ -122,7 +122,7 @@ impl DxfViewer {
         } else {
             "Feldbuch.dxf".to_string()
         };
-        let mut dialog = rfd::FileDialog::new().set_title("Feldbuchpunkte exportieren").add_filter("DXF-Dateien", &["dxf"]).set_file_name(vorschlag);
+        let mut dialog = crate::plattform::Dateidialog::new().set_title("Feldbuchpunkte exportieren").add_filter("DXF-Dateien", &["dxf"]).set_file_name(vorschlag);
         if projekt.einstellungen.ist_geladen() {
             dialog = dialog.set_directory(&projekt.einstellungen.projekt_verzeichnis);
         }

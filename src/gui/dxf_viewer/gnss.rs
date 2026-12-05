@@ -402,6 +402,7 @@ impl DxfViewer {
         let abstand = if kompakt { 4.0 } else { 8.0 };
         ui.spacing_mut().item_spacing = Vec2::new(if kompakt { 3.0 } else { 4.0 }, 0.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let aussen_rechts = ui.max_rect().right();
             ui.add_space(abstand);
             self.toolbar_feld(ui, "Code", code.0, code.1, FeldArt::Code);
             ui.add_space(abstand);
@@ -432,7 +433,9 @@ impl DxfViewer {
             ui.add_space(6.0);
             trenner(ui);
 
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            // Platzbedarf für das seitliche Blättern auf schmalen Bildschirmen: rechte Gruppe + linke Gruppe
+            let rechts = aussen_rechts - ui.available_rect_before_wrap().right();
+            let links = ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.add_space(4.0);
                 let ctx = ui.ctx().clone();
                 let kachel = Vec2::splat(KNOPF_HOEHE + if kompakt { 0.0 } else { KACHEL_ZUSATZ });
@@ -474,7 +477,9 @@ impl DxfViewer {
                         self.oeffne_export_dialog(projekt);
                     }
                 });
+                ui.min_rect().width()
             });
+            self.leisten_bedarf[1] = rechts + links.inner + 16.0;
         });
     }
 

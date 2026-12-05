@@ -111,7 +111,7 @@ impl ExtraktionAnsicht {
                 self.laden(projekt);
             }
             if ui.button("Anderes Messprotokoll wählen …").clicked() {
-                let mut dialog = rfd::FileDialog::new().set_title("Messprotokoll wählen").add_filter("Messprotokoll (*.csv)", &["csv"]);
+                let mut dialog = crate::plattform::Dateidialog::new().set_title("Messprotokoll wählen").add_filter("Messprotokoll (*.csv)", &["csv"]);
                 if let Some(p) = self.pfad.parent().filter(|p| p.is_dir()) {
                     dialog = dialog.set_directory(p);
                 }

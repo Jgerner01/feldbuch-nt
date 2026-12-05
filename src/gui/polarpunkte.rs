@@ -248,7 +248,7 @@ impl PolarpunkteAnsicht {
 
     /// Dateidialog für CSV-Dateien im Projektverzeichnis.
     fn csv_dialog(projekt: &Projekt, titel: &str) -> Option<PathBuf> {
-        let mut dialog = rfd::FileDialog::new().set_title(titel).add_filter("CSV-Dateien (*.csv)", &["csv"]);
+        let mut dialog = crate::plattform::Dateidialog::new().set_title(titel).add_filter("CSV-Dateien (*.csv)", &["csv"]);
         if projekt.einstellungen.ist_geladen() {
             dialog = dialog.set_directory(&projekt.einstellungen.projekt_verzeichnis);
         }
@@ -997,7 +997,7 @@ impl PolarpunkteAnsicht {
             self.melde("Als KOR-CSV speichern", "Es sind keine berechneten Polarpunkte vorhanden.");
             return;
         }
-        let mut dialog = rfd::FileDialog::new()
+        let mut dialog = crate::plattform::Dateidialog::new()
             .set_title("Polarpunkte als KOR-CSV speichern")
             .add_filter("KOR-CSV (*-kor.csv)", &["csv"])
             .set_file_name(format!("{}-kor.csv", projekt.einstellungen.projekt_name));

@@ -38,7 +38,7 @@ impl ProjektDialog {
             ui.horizontal(|ui| {
                 bildschirmtastatur::text_feld(&ui.text_edit_singleline(&mut self.verzeichnis));
                 if ui.button("Durchsuchen…").clicked() {
-                    if let Some(ordner) = rfd::FileDialog::new().pick_folder() {
+                    if let Some(ordner) = crate::plattform::Dateidialog::new().pick_folder() {
                         self.verzeichnis = ordner.to_string_lossy().into_owned();
                     }
                 }

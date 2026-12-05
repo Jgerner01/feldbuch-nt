@@ -404,7 +404,7 @@ impl DxfViewer {
             );
             return;
         }
-        let mut dialog = rfd::FileDialog::new()
+        let mut dialog = crate::plattform::Dateidialog::new()
             .set_title("Vektor-PDF speichern")
             .add_filter("PDF", &["pdf"])
             .set_file_name(format!("{}_Plan.pdf", projekt.einstellungen.projekt_name));

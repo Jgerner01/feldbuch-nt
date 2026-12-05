@@ -133,6 +133,22 @@ pub fn scrollbar(ui: &mut egui::Ui, kennung: &str, inhalt: impl FnOnce(&mut egui
     egui::ScrollArea::both().id_salt(("fenster_scroll", kennung)).auto_shrink(false).show(ui, inhalt);
 }
 
+/// Unter Android (Telefon im Hochformat): Inhalt in einem Bildlaufbereich mindestens in seiner Entwurfsbreite
+/// zeichnen, damit rechts ausgerichtete Knöpfe nicht am Bildschirmrand verschwinden, sondern durch seitliches
+/// Blättern erreichbar sind. Unter Windows unverändert.
+pub(crate) fn mindestbreite<R>(ui: &mut egui::Ui, breite: f32, inhalt: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let verfuegbar = ui.available_width();
+    if !crate::plattform::ANDROID || verfuegbar >= breite {
+        return inhalt(ui);
+    }
+    let groesse = egui::vec2(breite, ui.available_height());
+    ui.allocate_ui_with_layout(groesse, egui::Layout::top_down(egui::Align::Min), |ui| {
+        ui.set_min_width(breite);
+        inhalt(ui)
+    })
+    .inner
+}
+
 /// Zeigt ein Modul als eigenes Fenster. `inhalt` liefert `true`, wenn das Modul sich selbst schließen will.
 /// Der Rückgabewert ist `false`, wenn das Fenster geschlossen wurde.
 fn zeige_fenster(
@@ -148,17 +164,19 @@ fn zeige_fenster(
         .with_inner_size(bildschirmfoto::fenstergroesse().unwrap_or(groesse))
         .with_min_inner_size(FENSTER_MIN);
     let mut offen = true;
-    ctx.show_viewport_immediate(id, builder, |ui, _klasse| {
+    crate::plattform::zeige_viewport(ctx, id, builder, |ui, schliessen_wunsch| {
         maximiere_einmal_auf_kleinem_bildschirm(ui.ctx(), kennung);
         bildschirmfoto::schritt(ui.ctx(), kennung);
         egui::CentralPanel::default().show(ui, |ui| {
             scrollbar(ui, kennung, |ui| {
-                if inhalt(ui) {
-                    offen = false;
-                }
+                mindestbreite(ui, groesse[0], |ui| {
+                    if inhalt(ui) {
+                        offen = false;
+                    }
+                });
             });
         });
-        if ui.ctx().input(|i| i.viewport().close_requested()) {
+        if schliessen_wunsch {
             offen = false;
         }
     });
@@ -356,11 +374,11 @@ impl FeldbuchApp {
             .with_inner_size(bildschirmfoto::fenstergroesse().unwrap_or(FENSTER_GNSS))
             .with_min_inner_size(FENSTER_MIN);
         let mut offen = true;
-        ctx.show_viewport_immediate(id, builder, |ui, _klasse| {
+        crate::plattform::zeige_viewport(ctx, id, builder, |ui, schliessen_wunsch| {
             maximiere_einmal_auf_kleinem_bildschirm(ui.ctx(), KENNUNG_GNSS);
             bildschirmfoto::schritt(ui.ctx(), KENNUNG_GNSS);
             gnss.zeichne(ui);
-            if ui.ctx().input(|i| i.viewport().close_requested()) {
+            if schliessen_wunsch {
                 offen = false;
             }
         });
@@ -734,7 +752,20 @@ impl eframe::App for FeldbuchApp {
         self.pruefe_beenden(&ctx);
     }
 
+    // Android (glow) übergibt zusätzlich den OpenGL-Kontext
+    #[cfg(target_os = "android")]
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.beim_beenden();
+    }
+
+    #[cfg(not(target_os = "android"))]
     fn on_exit(&mut self) {
+        self.beim_beenden();
+    }
+}
+
+impl FeldbuchApp {
+    fn beim_beenden(&mut self) {
         // Instrument in Ruhe hinterlassen (LOCK, Tracking und Laserpointer aus)
         if self.geraet.dienst_laeuft() {
             self.geraet.trennen();

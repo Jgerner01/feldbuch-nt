@@ -234,7 +234,7 @@ impl KonvertierungAnsicht {
     }
 
     fn importieren(&mut self) {
-        let Some(pfad) = rfd::FileDialog::new()
+        let Some(pfad) = crate::plattform::Dateidialog::new()
             .set_title("Datei zum Importieren wählen")
             .add_filter("Alle unterstützten Formate", &["gsi", "dxf", "kor", "dat"])
             .add_filter("GSI-Datei (Leica)", &["gsi"])
@@ -304,7 +304,7 @@ impl KonvertierungAnsicht {
 
     /// Fragt einen Zielpfad ab und schreibt den Text; liefert `true`, wenn gespeichert wurde.
     fn exportiere(&mut self, titel: &str, filter: (&str, &str), name: &str, text: &str, kurz: &str) -> bool {
-        let Some(pfad) = rfd::FileDialog::new().set_title(titel).add_filter(filter.0, &[filter.1]).add_filter("Alle Dateien", &["*"]).set_file_name(name).save_file() else {
+        let Some(pfad) = crate::plattform::Dateidialog::new().set_title(titel).add_filter(filter.0, &[filter.1]).add_filter("Alle Dateien", &["*"]).set_file_name(name).save_file() else {
             return false;
         };
         match datei_speicher::schreibe_text(&pfad, text) {
@@ -379,7 +379,7 @@ impl KonvertierungAnsicht {
             return;
         }
         let name = crate::daten::csv_datei::CsvDatei::normalisiere_pfad(Path::new("Punkte.csv"), typ);
-        let Some(pfad) = rfd::FileDialog::new().set_title("CSV speichern").add_filter("CSV", &["csv"]).set_file_name(name.to_string_lossy()).save_file() else {
+        let Some(pfad) = crate::plattform::Dateidialog::new().set_title("CSV speichern").add_filter("CSV", &["csv"]).set_file_name(name.to_string_lossy()).save_file() else {
             return;
         };
         d.pfad = crate::daten::csv_datei::CsvDatei::normalisiere_pfad(&pfad, typ);

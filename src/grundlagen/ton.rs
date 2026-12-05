@@ -116,18 +116,27 @@ fn spiele(wav: &'static [u8]) {
 
 /// Bestätigungston nach erfolgreicher Messung.
 pub fn bestaetigung() {
+    if crate::plattform::ANDROID {
+        return crate::plattform::spiele_ton(crate::plattform::Ton::Bestaetigung);
+    }
     static WAV: OnceLock<Vec<u8>> = OnceLock::new();
     spiele(WAV.get_or_init(|| erzeuge_wav(werte_bestaetigung())));
 }
 
 /// Fehlerton nach fehlgeschlagener Messung.
 pub fn fehler() {
+    if crate::plattform::ANDROID {
+        return crate::plattform::spiele_ton(crate::plattform::Ton::Fehler);
+    }
     static WAV: OnceLock<Vec<u8>> = OnceLock::new();
     spiele(WAV.get_or_init(|| erzeuge_wav(werte_fehler())));
 }
 
 /// Kurzer Annäherungston; die Absteckung wiederholt ihn um so schneller, je näher das Ziel ist.
 pub fn klick() {
+    if crate::plattform::ANDROID {
+        return crate::plattform::spiele_ton(crate::plattform::Ton::Klick);
+    }
     static WAV: OnceLock<Vec<u8>> = OnceLock::new();
     spiele(WAV.get_or_init(|| erzeuge_wav(ton(KLICK_FREQUENZ_HZ, KLICK_DAUER_S, FEHLER_EINBLENDEN_S, FEHLER_AUSBLENDEN_S))));
 }

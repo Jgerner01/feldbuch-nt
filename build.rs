@@ -9,8 +9,9 @@ fn main() {
     assert!(buildnummer > 0, "BUILDNUMMER muss größer als null sein");
     println!("cargo:rustc-env=FELDBUCH_BUILD_NUMMER={buildnummer}");
     println!("cargo:rerun-if-changed=icons/app.ico");
+    // nur beim Bau für Windows (nicht für Android vom Windows-PC aus)
     #[cfg(windows)]
-    {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut ressource = winresource::WindowsResource::new();
         ressource
             .set_icon("icons/app.ico")

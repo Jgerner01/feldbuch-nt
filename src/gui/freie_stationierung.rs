@@ -431,7 +431,7 @@ impl FreieStationierungAnsicht {
 
     /// „CSV laden“: Dateiauswahl, dann die Zeilen (PunktNr, R, H, Höhe, HZ, V, Strecke, Zielhöhe) in die Tabelle übernehmen.
     fn waehle_csv(&mut self, projekt: &Projekt) {
-        let mut dialog = rfd::FileDialog::new().set_title("CSV mit Anschlusspunkten laden").add_filter("CSV-Dateien (*.csv)", &["csv"]);
+        let mut dialog = crate::plattform::Dateidialog::new().set_title("CSV mit Anschlusspunkten laden").add_filter("CSV-Dateien (*.csv)", &["csv"]);
         if projekt.einstellungen.ist_geladen() {
             dialog = dialog.set_directory(&projekt.einstellungen.projekt_verzeichnis);
         }

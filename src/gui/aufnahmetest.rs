@@ -190,7 +190,7 @@ impl AufnahmetestAnsicht {
             self.meldung = "Keine Messpunkte vorhanden.".to_string();
             return;
         }
-        let Some(kor) = rfd::FileDialog::new()
+        let Some(kor) = crate::plattform::Dateidialog::new()
             .set_title("KOR-Datei speichern")
             .add_filter("CSV-Koordinaten", &["csv"])
             .add_filter("Alle Dateien", &["*"])

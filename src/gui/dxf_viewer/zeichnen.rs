@@ -314,6 +314,8 @@ impl DxfViewer {
             for layer in &mut self.import_layer {
                 ui.checkbox(&mut layer.sichtbar, text(&layer.name)).on_hover_text(layer.name.clone());
             }
+            // Platzbedarf für das seitliche Blättern auf schmalen Bildschirmen
+            self.leisten_bedarf[2] = ui.min_rect().width() + if self.lokales_system { 140.0 } else { 8.0 };
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.lokales_system {
@@ -495,7 +497,7 @@ impl DxfViewer {
     // ── Aktionen ──────────────────────────────────────────────────────────────
 
     fn datei_oeffnen(&mut self, projekt: &mut Projekt) {
-        let mut dialog = rfd::FileDialog::new().set_title("DXF-Datei öffnen").add_filter("DXF-Dateien (*.dxf)", &["dxf"]).add_filter("Alle Dateien (*.*)", &["*"]);
+        let mut dialog = crate::plattform::Dateidialog::new().set_title("DXF-Datei öffnen").add_filter("DXF-Dateien (*.dxf)", &["dxf"]).add_filter("Alle Dateien (*.*)", &["*"]);
         if projekt.einstellungen.projekt_verzeichnis.is_dir() {
             dialog = dialog.set_directory(&projekt.einstellungen.projekt_verzeichnis);
         }
@@ -516,7 +518,7 @@ impl DxfViewer {
     }
 
     fn import_kor_csv(&mut self, projekt: &mut Projekt) {
-        let Some(datei) = rfd::FileDialog::new()
+        let Some(datei) = crate::plattform::Dateidialog::new()
             .set_title("KOR- oder CSV-Datei importieren")
             .add_filter("KOR / CSV", &["kor", "csv"])
             .add_filter("KOR-Datei", &["kor"])
@@ -556,7 +558,7 @@ impl DxfViewer {
     }
 
     fn import_json(&mut self, projekt: &mut Projekt) {
-        let Some(datei) = rfd::FileDialog::new().set_title("JSON-Datei importieren").add_filter("JSON-Dateien", &["json"]).add_filter("Alle Dateien", &["*"]).pick_file() else {
+        let Some(datei) = crate::plattform::Dateidialog::new().set_title("JSON-Datei importieren").add_filter("JSON-Dateien", &["json"]).add_filter("Alle Dateien", &["*"]).pick_file() else {
             return;
         };
         match lese_json(&datei) {
@@ -610,7 +612,7 @@ impl DxfViewer {
                 self.digital_kor_pfad = Some(kor_pfad);
                 self.digital_layer = None;
             } else {
-                let mut dialog = rfd::FileDialog::new()
+                let mut dialog = crate::plattform::Dateidialog::new()
                     .set_title("Digitalisierte Punkte speichern als …")
                     .add_filter("KOR-Datei", &["kor"])
                     .add_filter("Alle Dateien", &["*"])

@@ -107,7 +107,7 @@ impl FlaechenteilungAnsicht {
     }
 
     fn lade_csv(&mut self) {
-        let Some(pfad) = rfd::FileDialog::new().set_title("Punkte laden (CSV)").add_filter("CSV-Dateien", &["csv"]).add_filter("Alle Dateien", &["*"]).pick_file() else {
+        let Some(pfad) = crate::plattform::Dateidialog::new().set_title("Punkte laden (CSV)").add_filter("CSV-Dateien", &["csv"]).add_filter("Alle Dateien", &["*"]).pick_file() else {
             return;
         };
         match crate::daten::kor_csv::lese_punkte(&pfad) {

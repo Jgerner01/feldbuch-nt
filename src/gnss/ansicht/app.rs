@@ -162,25 +162,36 @@ pub struct ExternProgress {
     pub last_rejection: Option<&'static str>,
 }
 
-#[cfg(windows)]
-fn tone(sequence: &'static [(u32, u32)]) {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn Beep(frequency: u32, duration_ms: u32) -> i32;
-    }
-    std::thread::spawn(move || {
-        for &(f, d) in sequence {
-            // SAFETY: Beep erhält nur Zahlenwerte
-            unsafe { Beep(f, d) };
+/// Windows: Tonfolge über `Beep`; andere Systeme über die Plattform-Schicht.
+fn tone(t: crate::plattform::Ton) {
+    #[cfg(windows)]
+    {
+        use crate::plattform::Ton;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn Beep(frequency: u32, duration_ms: u32) -> i32;
         }
-    });
+        let sequence = match t {
+            Ton::Fix => TONE_FIX,
+            Ton::Verloren => TONE_LOST,
+            _ => TONE_DONE,
+        };
+        std::thread::spawn(move || {
+            for &(f, d) in sequence {
+                // SAFETY: Beep erhält nur Zahlenwerte
+                unsafe { Beep(f, d) };
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    crate::plattform::spiele_ton(t);
 }
 
-#[cfg(not(windows))]
-fn tone(_: &'static [(u32, u32)]) {}
-
+#[cfg(windows)]
 const TONE_FIX: &[(u32, u32)] = &[(880, 120), (1320, 160)];
+#[cfg(windows)]
 const TONE_LOST: &[(u32, u32)] = &[(660, 200), (440, 300)];
+#[cfg(windows)]
 const TONE_DONE: &[(u32, u32)] = &[(1000, 100), (1000, 100), (1500, 200)];
 
 impl App {
@@ -539,7 +550,7 @@ impl App {
         });
         self.tab = Tab::Measure;
         if self.settings.sounds {
-            tone(TONE_DONE);
+            tone(crate::plattform::Ton::Fertig);
         }
     }
 
@@ -700,7 +711,7 @@ impl App {
             }
             Action::Configure { persist } => self.configure(persist),
             Action::OpenReplay => {
-                if let Some(p) = rfd::FileDialog::new()
+                if let Some(p) = crate::plattform::Dateidialog::new()
                     .add_filter("Aufzeichnung", &["ubx", "bin", "log"])
                     .pick_file()
                 {
@@ -713,7 +724,7 @@ impl App {
                     return;
                 }
                 let name = format!("rohdaten_{}.ubx", Local::now().format("%Y%m%d_%H%M%S"));
-                if let Some(p) = rfd::FileDialog::new()
+                if let Some(p) = crate::plattform::Dateidialog::new()
                     .add_filter("Rohdaten", &["ubx"])
                     .set_file_name(name)
                     .save_file()
@@ -742,7 +753,7 @@ impl App {
                 let Some(e) = &self.engine else { return };
                 let text = view_ntrip::log_text(&e.state());
                 let name = format!("sapos_{}.txt", Local::now().format("%Y%m%d_%H%M%S"));
-                if let Some(p) = rfd::FileDialog::new()
+                if let Some(p) = crate::plattform::Dateidialog::new()
                     .add_filter("Text", &["txt"])
                     .set_file_name(name)
                     .save_file()
@@ -759,7 +770,7 @@ impl App {
                     return;
                 }
                 let name = format!("sapos_{}.rtcm3", Local::now().format("%Y%m%d_%H%M%S"));
-                let Some(p) = rfd::FileDialog::new()
+                let Some(p) = crate::plattform::Dateidialog::new()
                     .add_filter("RTCM", &["rtcm3"])
                     .set_file_name(name)
                     .save_file()
@@ -805,7 +816,7 @@ impl App {
             }
             Action::ChooseOutput { new } => {
                 let current = export::files(Path::new(&self.settings.output)).csv;
-                let mut d = rfd::FileDialog::new().add_filter("Koordinaten", &["csv", "kor"]);
+                let mut d = crate::plattform::Dateidialog::new().add_filter("Koordinaten", &["csv", "kor"]);
                 if let Some(dir) = current.parent().filter(|d| d.is_dir()) {
                     d = d.set_directory(dir);
                 }
@@ -820,7 +831,7 @@ impl App {
                 }
             }
             Action::ChooseGeoid => {
-                if let Some(p) = rfd::FileDialog::new().pick_file() {
+                if let Some(p) = crate::plattform::Dateidialog::new().pick_file() {
                     self.settings.geoid_file = p.display().to_string();
                 }
             }
@@ -919,9 +930,9 @@ impl App {
             .unwrap_or_default();
         if self.settings.sounds {
             if fix == Fix::Fixed && self.last_fix != Fix::Fixed {
-                tone(TONE_FIX);
+                tone(crate::plattform::Ton::Fix);
             } else if fix != Fix::Fixed && self.last_fix == Fix::Fixed {
-                tone(TONE_LOST);
+                tone(crate::plattform::Ton::Verloren);
             }
         }
         self.last_fix = fix;
@@ -1461,7 +1472,7 @@ impl App {
         protocol.push(("GNSS_Zeit_UTC", utc));
         self.extern_result = Some(ExternResult { measurement, result, protocol, replay });
         if self.settings.sounds {
-            tone(TONE_DONE);
+            tone(crate::plattform::Ton::Fertig);
         }
     }
 }

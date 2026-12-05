@@ -29,26 +29,17 @@ pub enum ConfigTab {
 #[derive(Default)]
 pub struct ConfigView {
     pub tab: ConfigTab,
-    pub ports: Vec<(String, String)>,
+    pub ports: Vec<crate::plattform::PortInfo>,
+    /// Hinweise der letzten Gerätesuche (Android: Berechtigung fehlt, Bluetooth aus …)
+    pub port_hints: Vec<String>,
     pub mountpoints: Vec<(String, String)>,
     pub sourcetable_status: String,
     pub show_password: bool,
 }
 
 /// Verfügbare Schnittstellen mit Gerätename.
-pub fn list_ports() -> Vec<(String, String)> {
-    serialport::available_ports()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|p| {
-            let info = match p.port_type {
-                serialport::SerialPortType::UsbPort(u) => u.product.unwrap_or_else(|| "USB".into()),
-                serialport::SerialPortType::BluetoothPort => "Bluetooth".into(),
-                _ => String::new(),
-            };
-            (p.port_name, info)
-        })
-        .collect()
+pub fn list_ports() -> Vec<crate::plattform::PortInfo> {
+    crate::plattform::port_liste(false).ports
 }
 
 fn grid(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
@@ -150,15 +141,23 @@ pub fn show(
         ConfigTab::Port => {
             grid(ui, "port", |ui| {
                 caption(ui, "Schnittstelle");
-                ui.horizontal(|ui| {
-                    let selected = if s.device.is_empty() { "wählen" } else { &s.device };
-                    egui::ComboBox::from_id_salt("ports").selected_text(selected).width(280.0).show_ui(ui, |ui| {
-                        for (name, info) in &v.ports {
-                            ui.selectable_value(&mut s.device, name.clone(), format!("{name}  {info}"));
-                        }
-                    });
+                ui.horizontal_wrapped(|ui| {
+                    let selected = if s.device.is_empty() {
+                        "wählen".to_string()
+                    } else {
+                        crate::plattform::port_anzeige(&v.ports, &s.device)
+                    };
+                    egui::ComboBox::from_id_salt("ports")
+                        .selected_text(selected)
+                        .width(280.0_f32.min(ui.available_width()))
+                        .show_ui(ui, |ui| {
+                            for p in &v.ports {
+                                ui.selectable_value(&mut s.device, p.name.clone(), &p.beschreibung);
+                            }
+                        });
                     if ui.button("Aktualisieren").clicked() {
-                        v.ports = list_ports();
+                        let liste = crate::plattform::port_liste(true);
+                        (v.ports, v.port_hints) = (liste.ports, liste.hinweise);
                     }
                 });
                 ui.end_row();
@@ -169,6 +168,9 @@ pub fn show(
             });
             if v.ports.is_empty() {
                 ui.colored_label(WARN, "Keine Schnittstelle gefunden. Empfänger angeschlossen?");
+            }
+            for hint in &v.port_hints {
+                ui.colored_label(WARN, hint);
             }
             ui.small("simpleRTK2B: USB-Buchse des ZED-F9P verwenden. Die Baudrate ist bei USB ohne Bedeutung.");
         }

@@ -1,26 +1,14 @@
-// Zweck:    Einstiegspunkt des Feldbuchs (Rust-Neuimplementierung "Feldbuch-NT")
+// Zweck:    Einstiegspunkt des Feldbuchs (Rust-Neuimplementierung "Feldbuch-NT") unter Windows.
+//           Der gesamte Programmcode liegt in der Bibliothek `feldbuch` (src/lib.rs).
 // Hardware: Tachymeter über serielle Schnittstelle (Leica, Sokkia, Topcon), GNSS-Empfänger u-blox ZED-F9P
 // Autor:    Johann Gerner
 
 #![windows_subsystem = "windows"]
 
-mod daten;
-mod dxf;
-mod gnss;
-mod grundlagen;
-mod gui;
-mod protokolle;
-mod rechnen;
-mod tachymeter;
-mod update;
+use feldbuch::{APP_ICON, WINDOW_TITLE, grundlagen, gui, update};
 
-/// Fenstertitel beim Start.
-const WINDOW_TITLE: &str = "Feldbuch";
 /// Anfangsgröße des Fensters in Pixeln (Breite, Höhe).
 const WINDOW_SIZE: [f32; 2] = [1100.0, 760.0];
-
-/// Programm-Icon (Fenster und Info-Seite).
-const APP_ICON: &[u8] = include_bytes!("../icons/app_icon.png");
 
 /// Dekodiert das Programm-Icon für die Titelleiste; ohne lesbares Bild bleibt das Standard-Icon.
 fn fenster_icon() -> Option<eframe::egui::IconData> {
@@ -63,20 +51,5 @@ fn main() -> eframe::Result {
     }
     let mut options = eframe::NativeOptions { viewport, ..Default::default() };
     waehle_grafikschnittstelle(&mut options);
-    eframe::run_native(
-        WINDOW_TITLE,
-        options,
-        Box::new(|cc| {
-            egui_extras::install_image_loaders(&cc.egui_ctx);
-            gui::bildschirmtastatur::installiere(&cc.egui_ctx);
-            gui::stelle_scrollbalken_ein(&cc.egui_ctx);
-            if gui::bildschirmfoto::modulfenster() {
-                cc.egui_ctx.set_embed_viewports(true);
-            }
-            if let Some(zoom) = gui::bildschirmfoto::zoom() {
-                cc.egui_ctx.set_zoom_factor(zoom);
-            }
-            Ok(Box::new(gui::FeldbuchApp::neu()))
-        }),
-    )
+    eframe::run_native(WINDOW_TITLE, options, Box::new(|cc| Ok(Box::new(feldbuch::starte_app(&cc.egui_ctx)))))
 }

@@ -513,7 +513,7 @@ impl DxfViewer {
         let mut messen = false;
         let mut schliessen = false;
         let lokal = self.lokales_system;
-        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("dxf_absteckung"), builder, |ui, _| {
+        crate::plattform::zeige_viewport(ctx, egui::ViewportId::from_hash_of("dxf_absteckung"), builder, |ui, schliessen_wunsch| {
             messen |= Self::nimm_mess_taste(ui.ctx());
             egui::CentralPanel::default().frame(egui::Frame::new().fill(FENSTER_FARBE).inner_margin(egui::Margin::same(10))).show(ui, |ui| {
                 crate::gui::scrollbar(ui, "dxf_absteckung", |ui| {
@@ -522,7 +522,7 @@ impl DxfViewer {
                     schliessen |= s;
                 });
             });
-            if ui.ctx().input(|i| i.viewport().close_requested()) {
+            if schliessen_wunsch {
                 schliessen = true;
             }
             ui.ctx().request_repaint_after(REPAINT_INTERVALL);

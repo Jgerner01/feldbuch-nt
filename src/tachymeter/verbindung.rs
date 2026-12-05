@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use serialport::{DataBits, Parity, SerialPort, StopBits};
+use crate::plattform::{self, Paritaet, PortInfo, PortParameter, SeriellerPort, Stoppbits};
 
 use super::modell::TachymeterModell;
 use crate::daten::einstellungen::Einstellungen;
@@ -38,7 +38,7 @@ pub const TEXT_ZEITUEBERSCHREITUNG: &str = "Zeitüberschreitung";
 
 /// Öffnet den Port in einem Hilfs-Thread und wartet höchstens `limit`. Kommt das Öffnen später doch noch
 /// zustande, wird der Port sofort wieder geschlossen.
-fn oeffne_mit_zeitlimit(e: &SeriellEinstellung, limit: Duration) -> Result<Box<dyn SerialPort>, String> {
+fn oeffne_mit_zeitlimit(e: &SeriellEinstellung, limit: Duration) -> Result<Box<dyn SeriellerPort>, String> {
     let rx = starte_oeffnen(e);
     rx.recv_timeout(limit).unwrap_or_else(|_| Err(zeit_text(&e.port, limit)))
 }
@@ -51,7 +51,7 @@ fn zeit_text(port: &str, limit: Duration) -> String {
     )
 }
 
-type OeffnenErgebnis = Result<Box<dyn SerialPort>, String>;
+type OeffnenErgebnis = Result<Box<dyn SeriellerPort>, String>;
 
 fn starte_oeffnen(e: &SeriellEinstellung) -> Receiver<OeffnenErgebnis> {
     let (tx, rx) = mpsc::channel();
@@ -203,68 +203,52 @@ impl SeriellEinstellung {
         }
     }
 
-    fn parity(&self) -> Parity {
+    fn parity(&self) -> Paritaet {
         match self.paritaet.to_lowercase().as_str() {
-            "odd" => Parity::Odd,
-            "even" => Parity::Even,
-            _ => Parity::None,
+            "odd" => Paritaet::Ungerade,
+            "even" => Paritaet::Gerade,
+            _ => Paritaet::Keine,
         }
     }
 
-    /// Hinweis: Die Bibliothek kennt kein 1,5 Stoppbits; es wird dann 2 verwendet.
-    fn stop_bits(&self) -> StopBits {
+    /// Hinweis: 1,5 Stoppbits gibt es nicht; es wird dann 2 verwendet.
+    fn stop_bits(&self) -> Stoppbits {
         match self.stopbits.as_str() {
-            "2" | "1.5" => StopBits::Two,
-            _ => StopBits::One,
-        }
-    }
-
-    fn data_bits(&self) -> DataBits {
-        match self.datenbits {
-            5 => DataBits::Five,
-            6 => DataBits::Six,
-            7 => DataBits::Seven,
-            _ => DataBits::Eight,
+            "2" | "1.5" => Stoppbits::Zwei,
+            _ => Stoppbits::Eins,
         }
     }
 
     /// Kurzform, z. B. "9600 8N1".
     pub fn kurz(&self) -> String {
         let p = match self.parity() {
-            Parity::None => 'N',
-            Parity::Odd => 'O',
-            Parity::Even => 'E',
+            Paritaet::Keine => 'N',
+            Paritaet::Ungerade => 'O',
+            Paritaet::Gerade => 'E',
         };
         format!("{} {}{p}{}", self.baud, self.datenbits, self.stopbits)
     }
 
     /// Öffnet den Port mit diesen Einstellungen (inklusive DTR/RTS wie eingestellt).
-    fn oeffnen(&self) -> Result<Box<dyn SerialPort>, String> {
-        let mut port = serialport::new(&self.port, self.baud)
-            .data_bits(self.data_bits())
-            .parity(self.parity())
-            .stop_bits(self.stop_bits())
-            .flow_control(serialport::FlowControl::None)
-            .timeout(Duration::from_millis(LESE_TIMEOUT_MS))
-            .open()
-            .map_err(|e| format!("{}: {e}", self.port))?;
-        // Steuerleitungen ausdrücklich setzen (das Original lässt sie aus)
-        let _ = port.write_data_terminal_ready(self.dtr);
-        let _ = port.write_request_to_send(self.rts);
-        Ok(port)
+    fn oeffnen(&self) -> Result<Box<dyn SeriellerPort>, String> {
+        plattform::oeffne_port(&PortParameter {
+            name: self.port.clone(),
+            baud: self.baud,
+            datenbits: self.datenbits.clamp(5, 8),
+            paritaet: self.parity(),
+            stoppbits: self.stop_bits(),
+            dtr: Some(self.dtr),
+            rts: Some(self.rts),
+            timeout: Duration::from_millis(LESE_TIMEOUT_MS),
+        })
     }
 }
 
-/// Namen aller vorhandenen COM-Ports, sortiert (COM2 vor COM10).
-pub fn verfuegbare_ports() -> Vec<String> {
-    let mut ports: Vec<String> = serialport::available_ports()
-        .map(|liste| liste.into_iter().map(|p| p.port_name).collect())
-        .unwrap_or_default();
-    ports.sort_by_key(|name| {
-        let zahl: String = name.chars().filter(char::is_ascii_digit).collect();
-        (name.trim_end_matches(|c: char| c.is_ascii_digit()).to_string(), zahl.parse::<u32>().unwrap_or(0))
-    });
-    ports
+/// Alle angebotenen Schnittstellen (Windows: COM-Ports, Android: Bluetooth- und USB-Geräte) und Hinweise.
+/// `berechtigung_anfragen`: unter Android fehlende Bluetooth-Berechtigung beim Benutzer anfragen.
+pub fn verfuegbare_ports(berechtigung_anfragen: bool) -> (Vec<PortInfo>, Vec<String>) {
+    let liste = plattform::port_liste(berechtigung_anfragen);
+    (liste.ports, liste.hinweise)
 }
 
 type Abonnenten = Arc<Mutex<Vec<Sender<Ereignis>>>>;
@@ -398,11 +382,11 @@ impl Verbindung {
         Ok(())
     }
 
-    fn starte_io(&mut self, mut port: Box<dyn SerialPort>, einstellung: &SeriellEinstellung) {
-        let _ = port.set_timeout(Duration::from_millis(LESE_TIMEOUT_MS));
+    fn starte_io(&mut self, mut port: Box<dyn SeriellerPort>, einstellung: &SeriellEinstellung) {
+        port.setze_timeout(Duration::from_millis(LESE_TIMEOUT_MS));
         thread::sleep(Duration::from_millis(PAUSE_NACH_OEFFNEN_MS));
         // Evtl. Altlasten im Empfangspuffer verwerfen
-        let _ = port.clear(serialport::ClearBuffer::All);
+        port.leere_puffer();
 
         self.stopp = Arc::new(AtomicBool::new(false));
         self.verbunden = Arc::new(AtomicBool::new(true));
@@ -467,7 +451,7 @@ impl Drop for Verbindung {
 
 /// Schleife des Ein-/Ausgabe-Threads: erst alles Wartende senden, dann kurz lesen.
 fn io_schleife(
-    mut port: Box<dyn SerialPort>,
+    mut port: Box<dyn SeriellerPort>,
     stopp: &AtomicBool,
     verbunden: &AtomicBool,
     abonnenten: &Abonnenten,
@@ -475,7 +459,7 @@ fn io_schleife(
 ) {
     let mut zeilen = SerielleZeilen::default();
     let mut puffer = [0u8; LESE_PUFFER];
-    let _ = port.set_timeout(Duration::from_millis(SCHREIB_TIMEOUT_MS));
+    port.setze_timeout(Duration::from_millis(SCHREIB_TIMEOUT_MS));
     let mut fehler: Option<String> = None;
 
     'schleife: while !stopp.load(Ordering::SeqCst) {
@@ -485,7 +469,7 @@ fn io_schleife(
             let Some(daten) = naechster else {
                 break;
             };
-            let _ = port.set_timeout(Duration::from_millis(SCHREIB_TIMEOUT_MS));
+            port.setze_timeout(Duration::from_millis(SCHREIB_TIMEOUT_MS));
             if let Err(e) = port.write_all(&daten).and_then(|()| port.flush()) {
                 fehler = Some(format!("Schreibvorgang fehlgeschlagen: {e}"));
                 break 'schleife;
@@ -493,7 +477,7 @@ fn io_schleife(
             verteile(abonnenten, &Ereignis::Bytes { gesendet: true, daten });
         }
         // Lesen
-        let _ = port.set_timeout(Duration::from_millis(LESE_TIMEOUT_MS));
+        port.setze_timeout(Duration::from_millis(LESE_TIMEOUT_MS));
         match port.read(&mut puffer) {
             Ok(0) => {}
             Ok(n) => {
@@ -618,7 +602,7 @@ pub fn analysiere(
                 };
                 thread::sleep(Duration::from_millis(PAUSE_NACH_OEFFNEN_MS));
                 for (name, bytes) in analyse_befehle() {
-                    let _ = port.clear(serialport::ClearBuffer::All);
+                    port.leere_puffer();
                     if port.write_all(&bytes).and_then(|()| port.flush()).is_err() {
                         break;
                     }
@@ -716,7 +700,7 @@ mod tests {
         };
         s.in_einstellungen(TachymeterModell::LeicaGeoCom, &mut e);
         assert_eq!(SeriellEinstellung::aus_einstellungen(&e), s);
-        assert_eq!(s.parity(), Parity::Even);
+        assert_eq!(s.parity(), Paritaet::Gerade);
         assert_eq!(s.kurz(), "38400 7E2");
         assert_eq!(SeriellEinstellung::voreinstellung(TachymeterModell::GnssSapos, "COM1").baud, 115_200);
     }
@@ -741,7 +725,7 @@ mod tests {
 
     #[test]
     fn portliste_ist_aufrufbar() {
-        let _ = verfuegbare_ports();
+        let _ = verfuegbare_ports(false);
     }
 
     #[test]

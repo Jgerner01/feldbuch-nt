@@ -128,7 +128,7 @@ impl DatenPanel {
     }
 
     fn oeffnen(&mut self, projekt: &Projekt) {
-        let Some(pfad) = rfd::FileDialog::new()
+        let Some(pfad) = crate::plattform::Dateidialog::new()
             .set_title("CSV-Datendatei öffnen")
             .add_filter("CSV-Datendateien", &["csv"])
             .add_filter("Alle Dateien", &["*"])
@@ -152,7 +152,7 @@ impl DatenPanel {
             TYP_MESSDATEN => "messdaten-dat.csv",
             _ => "koordinaten-kor.csv",
         };
-        let Some(pfad) = rfd::FileDialog::new()
+        let Some(pfad) = crate::plattform::Dateidialog::new()
             .set_title(format!("Neue {datentyp}-Datei anlegen"))
             .add_filter("CSV-Datei", &["csv"])
             .set_directory(startordner(projekt))
@@ -192,7 +192,7 @@ impl DatenPanel {
             if !dialog {
                 return;
             }
-            let Some(pfad) = rfd::FileDialog::new().set_title("Datei speichern").add_filter("CSV-Datei", &["csv"]).save_file() else {
+            let Some(pfad) = crate::plattform::Dateidialog::new().set_title("Datei speichern").add_filter("CSV-Datei", &["csv"]).save_file() else {
                 return;
             };
             d.pfad = CsvDatei::normalisiere_pfad(&pfad, &d.datentyp);
@@ -221,7 +221,7 @@ impl DatenPanel {
     fn importieren(&mut self, projekt: &Projekt) {
         let kor = !self.messdaten;
         let (titel, filter, endung) = if kor { ("KOR-Datei importieren", "KOR-Dateien", "kor") } else { ("DAT-Datei importieren", "DAT-Dateien", "dat") };
-        let Some(pfad) = rfd::FileDialog::new().set_title(titel).add_filter(filter, &[endung]).add_filter("Alle Dateien", &["*"]).set_directory(startordner(projekt)).pick_file()
+        let Some(pfad) = crate::plattform::Dateidialog::new().set_title(titel).add_filter(filter, &[endung]).add_filter("Alle Dateien", &["*"]).set_directory(startordner(projekt)).pick_file()
         else {
             return;
         };
@@ -256,7 +256,7 @@ impl DatenPanel {
             basis.truncate(basis.len() - 4);
         }
         let (titel, filter, endung) = if kor { ("Als KOR exportieren", "KOR-Dateien", "kor") } else { ("Als DAT exportieren", "DAT-Dateien", "dat") };
-        let Some(pfad) = rfd::FileDialog::new()
+        let Some(pfad) = crate::plattform::Dateidialog::new()
             .set_title(titel)
             .add_filter(filter, &[endung])
             .add_filter("Alle Dateien", &["*"])

@@ -241,7 +241,7 @@ pub fn gruppe(ui: &mut egui::Ui, projekt: &Projekt, geraet: &mut Geraet, wiederg
                 }
             }
             if ui.button("Sitzung wiedergeben …").clicked()
-                && let Some(p) = rfd::FileDialog::new().add_filter("GeoCOM-Rohprotokoll", &["log"]).set_directory(&e.projekt_verzeichnis).pick_file()
+                && let Some(p) = crate::plattform::Dateidialog::new().add_filter("GeoCOM-Rohprotokoll", &["log"]).set_directory(&e.projekt_verzeichnis).pick_file()
             {
                 match rohlog::lies(&p) {
                     Ok(s) if !s.is_empty() => *wiedergabe = Some(Wiedergabe::neu(p, s)),
