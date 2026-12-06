@@ -56,7 +56,22 @@ const FAHRT_FALSCH: f64 = 0.1;
 const FAHRT_STEIL: f64 = 0.2;
 /// Zulässige Abweichung der Prismenkonstante am Gerät [mm].
 const PRISMA_TOLERANZ_MM: f64 = 0.05;
-const LOCK_FEHLT: &str = "Das Gerät stellt ATR/LOCK über GeoCOM nicht zur Verfügung (GRC 27). Vermutlich fehlt die GeoCOM-Robotik-Freischaltung; Lizenzen am Instrument bzw. beim Leica-Händler prüfen.";
+/// Meldung, wenn ein Steuerbefehl für ATR/LOCK mit GRC 27 abgelehnt wird.
+fn lock_fehlt(nr: i32) -> String {
+    let name = match nr {
+        rpc::FINE_ADJUST => "Feinanzielung",
+        rpc::SET_LOCK => "LOCK einschalten",
+        rpc::LOCK_IN => "Einrasten",
+        rpc::SEARCH => "Suche im Fenster",
+        rpc::PS_SEARCH_NEXT => "Rundumsuche",
+        _ => "ATR/LOCK",
+    };
+    format!(
+        "Das Gerät lehnt RPC {nr} ({name}) mit GRC 27 ab (Funktion nicht verfügbar). ATR/LOCK über GeoCOM ist so nicht \
+         möglich – vermutlich fehlt die GeoCOM-Robotik-Freischaltung (Lizenzen am Instrument bzw. beim Leica-Händler prüfen). \
+         Ausweg: LOCK-Taste am Instrument drücken und mit laufender Streckenmessung arbeiten."
+    )
+}
 /// Bewegung, ab der das Prisma nicht als untätig gilt [m].
 const BEWEGUNG_M: f64 = 0.3;
 /// Sprungwarnung: Grundbetrag [m] und größte Gehgeschwindigkeit [m/s].
@@ -74,6 +89,12 @@ const T_HERZSCHLAG: usize = 3;
 const T_AKKU: usize = 4;
 const T_JOYSTICK: usize = 5;
 const T_ZUSATZ: usize = 6;
+const T_TASTE: usize = 7;
+const PLAETZE: usize = 8;
+/// So oft wird im Ruhezustand geprüft, ob am Instrument LOCK (LOCK-Taste) eingeschaltet wurde.
+const TAKT_TASTE: Duration = Duration::from_secs(1);
+/// So lange darf das Einrasten nach MOT_LockIn dauern.
+const WARTEN_EINRASTEN: Duration = Duration::from_secs(3);
 /// Ein Wert der laufenden Messung, der höchstens so alt ist, wird beim Messen ohne neue Abfrage übernommen.
 const LIVE_HOECHSTALTER: Duration = Duration::from_millis(300);
 /// Atmosphäre, EDM-Programm und Prismenkonstante werden zwischengespeichert und in diesem Takt nachgelesen
@@ -221,12 +242,15 @@ enum Fehler {
     Leitung(String),
     Abbruch,
     Text(String),
+    /// Ein ATR/LOCK-Steuerbefehl (RPC) wurde mit GRC 27 abgelehnt.
+    Gesperrt(i32),
 }
 
 impl Fehler {
     fn text(&self) -> String {
         match self {
             Self::Rc(rc) => rpc::fehler_text(*rc),
+            Self::Gesperrt(nr) => lock_fehlt(*nr),
             Self::Zeit(n) => format!("keine Antwort des Geräts (RPC {n})"),
             Self::Leitung(t) | Self::Text(t) => t.clone(),
             Self::Abbruch => "abgebrochen".into(),
@@ -236,7 +260,7 @@ impl Fehler {
 
 /// Fehler, nach denen nicht mit dem nächsten Suchschritt weitergemacht werden darf.
 fn ist_hart(e: &Fehler) -> bool {
-    matches!(e, Fehler::Leitung(_) | Fehler::Abbruch)
+    matches!(e, Fehler::Leitung(_) | Fehler::Abbruch | Fehler::Gesperrt(_))
 }
 
 /// Griff der Oberfläche auf den Dienst.
@@ -346,8 +370,15 @@ struct Werk {
     zusatz: Vec<(i32, TachymeterMessung)>,
     verloren_seit: Option<Instant>,
     letzte_bewegung: (Instant, [f64; 3]),
-    naechste: [Instant; 7],
+    naechste: [Instant; PLAETZE],
     abschluss: bool,
+    /// MOT_ReadLockStatus (6021) wird beantwortet; sonst wird der Lock-Zustand aus der laufenden Messung abgeleitet.
+    status_lesbar: bool,
+    /// RPC, den das Gerät mit GRC 27 abgelehnt hat (ATR/LOCK dann bis zum Neuverbinden gesperrt).
+    gesperrt_durch: Option<i32>,
+    /// LOCK wurde am Instrument eingeschaltet (LOCK-Taste), nicht vom Feldbuch: Das Feldbuch schaltet ihn dann
+    /// nie selbst ab (kein AUT_SetLockStatus 0, kein ATR ein, keine eigene Suche bei Zielverlust).
+    lock_vom_geraet: bool,
 }
 
 type Erg<T> = Result<T, Fehler>;
@@ -377,8 +408,11 @@ impl Werk {
             zusatz: Vec::new(),
             verloren_seit: None,
             letzte_bewegung: (jetzt, [0.0; 3]),
-            naechste: [jetzt; 7],
+            naechste: [jetzt; PLAETZE],
             abschluss: false,
+            status_lesbar: true,
+            gesperrt_durch: None,
+            lock_vom_geraet: false,
         }
     }
 
@@ -504,9 +538,46 @@ impl Werk {
         if m.typ == MessungsTyp::Fehler { Err(Fehler::Rc(a.rc)) } else { Ok(m) }
     }
 
+    /// Lock-Zustand (0 aus, 1 eingerastet, 2 Vorhersage). Beantwortet das Gerät 6021 nicht, gilt das Ziel als
+    /// eingerastet, solange die laufende Messung eine gültige Strecke liefert.
+    /// Lehnt das Gerät 6021 mit GRC 27 ab (z. B. während LOCK über die Taste am Instrument), wird nur informiert
+    /// und ab dann ebenso aus der laufenden Messung abgeleitet: Messen und „Fast“ bleiben möglich.
     fn lockstatus(&mut self) -> Erg<i32> {
-        let a = self.ruf(rpc::GET_LOCK_STATUS, "")?;
-        Ok(a.daten.first().and_then(|t| t.parse().ok()).unwrap_or(0))
+        if self.status_lesbar {
+            match self.ruf(rpc::GET_LOCK_STATUS, "") {
+                Ok(a) => return Ok(a.daten.first().and_then(|t| t.trim().parse().ok()).unwrap_or(0)),
+                Err(Fehler::Rc(rpc::RC_NICHT_VERFUEGBAR)) => {
+                    self.status_lesbar = false;
+                    self.hinweis(
+                        "Info: Das Gerät meldet den LOCK-Status mit GRC 27 nicht – gemessen wird trotzdem, der Lock-Zustand wird aus der laufenden Messung abgeleitet.",
+                    );
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        if !self.tracking {
+            return Ok(rpc::LOCKED_IN);
+        }
+        match self.lies(geocom::RPC_TMC_GET_SIMPLE_MEA, "300,1", ZEIT_KURZ) {
+            Ok(m) if gueltige_strecke(&m).is_some() => Ok(rpc::LOCKED_IN),
+            Ok(_) | Err(Fehler::Rc(_)) => Ok(rpc::PREDICTION),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Steuerbefehl für ATR/LOCK: GRC 27 sperrt ATR/LOCK bis zum Neuverbinden und wird klar gemeldet.
+    fn ruf_lock(&mut self, nr: i32, p: &str) -> Erg<Antwort> {
+        match self.ruf(nr, p) {
+            Err(Fehler::Rc(rpc::RC_NICHT_VERFUEGBAR)) => {
+                self.gesperrt_durch = Some(nr);
+                self.status(|s| {
+                    s.hat_lock = false;
+                    s.lock_gesperrt = true;
+                });
+                Err(Fehler::Gesperrt(nr))
+            }
+            e => e,
+        }
     }
 
     // ── Hauptschleife ────────────────────────────────────────────────────────
@@ -592,7 +663,8 @@ impl Werk {
         if self.tracking {
             let _ = self.ruf_mit(geocom::RPC_TMC_DO_MEASURE, "3,1", kurz);
         }
-        if self.verfolgt {
+        // Ein über die LOCK-Taste eingeschalteter LOCK bleibt dem Instrument überlassen
+        if self.verfolgt && !self.lock_vom_geraet {
             let _ = self.ruf_mit(rpc::SET_LOCK, "0", kurz);
         }
         if self.laser_an {
@@ -620,34 +692,41 @@ impl Werk {
         if self.motor_an {
             self.versuch(rpc::MOT_STOP, rpc::MOT_NORMAL)?;
         }
-        let mut lock = true;
-        let mut gesperrt = false;
+        // Lesebefehle entscheiden nicht über ATR/LOCK: Manche Firmware lehnt 18008/6021 mit GRC 27 ab, obwohl
+        // die Steuerbefehle funktionieren. Gesperrt wird erst, wenn ein Steuerbefehl selbst ablehnt (`ruf_lock`).
+        let mut fehlend = Vec::new();
+        self.status_lesbar = true;
         for nr in [rpc::GET_LOCK, rpc::GET_LOCK_STATUS] {
-            match self.ruf(nr, "") {
-                Ok(_) => {}
-                Err(Fehler::Rc(rc)) => {
-                    lock = false;
-                    gesperrt |= rc == rpc::RC_NICHT_VERFUEGBAR;
-                }
-                Err(Fehler::Zeit(_)) => lock = false,
+            let grund = match self.ruf(nr, "") {
+                Ok(_) => continue,
+                Err(Fehler::Rc(rc)) => format!("GRC {rc}"),
+                Err(Fehler::Zeit(_)) => "keine Antwort".to_string(),
                 Err(e) => return Err(e),
-            }
+            };
+            fehlend.push(format!("RPC {nr} ({grund})"));
+            self.status_lesbar &= nr != rpc::GET_LOCK_STATUS;
         }
+        self.gesperrt_durch = None;
+        self.lock_vom_geraet = false;
         self.status(|s| {
-            s.hat_lock = lock;
-            s.lock_gesperrt = gesperrt;
+            s.hat_lock = true;
+            s.lock_gesperrt = false;
         });
         // Eine vom letzten Lauf (Absturz, iCON) liegen gebliebene Messung beenden; die laufende
         // Streckenmessung beginnt erst mit dem ersten „Messen“, nicht schon nach dem Verbinden
         self.versuch(geocom::RPC_TMC_DO_MEASURE, "3,1")?;
         self.dauer_gesperrt = false;
         self.dauer_pause = true;
-        if gesperrt {
-            self.hinweis(LOCK_FEHLT);
+        if !fehlend.is_empty() {
+            self.hinweis(format!(
+                "Gerät beantwortet {} nicht – ATR/LOCK wird trotzdem versucht{}",
+                fehlend.join(", "),
+                if self.status_lesbar { "" } else { "; der Lock-Zustand wird aus der laufenden Messung abgeleitet" }
+            ));
         }
-        self.naechste = [Instant::now(); 7];
+        self.naechste = [Instant::now(); PLAETZE];
         self.zusatz.clear();
-        Ok(format!("{name}, Seriennummer {nummer}, Firmware {fw}{}", if lock { "" } else { ", ohne LOCK" }))
+        Ok(format!("{name}, Seriennummer {nummer}, Firmware {fw}"))
     }
 
     /// Bearbeitet Aufträge bis zum Verbindungsabbruch; liefert dessen Text.
@@ -712,6 +791,7 @@ impl Werk {
         if self.joystick.is_some() {
             return Ok(());
         }
+        self.pruefe_lock_taste()?;
         if self.verfolgt {
             if self.faellig(T_VERFOLGEN, TAKT) {
                 self.verfolge()?;
@@ -855,7 +935,11 @@ impl Werk {
 
     fn lock_aus(&mut self) -> Erg<()> {
         self.stoppe_tracking()?;
-        self.versuch(rpc::SET_LOCK, "0")?;
+        // AUT_SetLockStatus 0 würde einen über die LOCK-Taste eingeschalteten LOCK abschalten
+        if !self.lock_vom_geraet {
+            self.versuch(rpc::SET_LOCK, "0")?;
+        }
+        self.lock_vom_geraet = false;
         self.verfolgt = false;
         self.tracking_neu = false;
         self.verloren_seit = None;
@@ -868,9 +952,8 @@ impl Werk {
     }
 
     fn prisma_noetig(&self) -> Erg<()> {
-        if !sperre(&self.g.status).hat_lock {
-            let gesperrt = sperre(&self.g.status).lock_gesperrt;
-            return Err(Fehler::Text(if gesperrt { LOCK_FEHLT } else { "Das Gerät meldet keine Zielverfolgung (LOCK)." }.into()));
+        if let Some(nr) = self.gesperrt_durch {
+            return Err(Fehler::Gesperrt(nr));
         }
         if self.opt().vorgabe.modus != MessModus::Prisma {
             return Err(Fehler::Text("Zielverfolgung ist nur im Modus Prisma möglich.".into()));
@@ -878,13 +961,25 @@ impl Werk {
         Ok(())
     }
 
-    /// Feinanzielung und LOCK auf das Ziel im Sichtfeld.
+    /// Schaltet die automatische Zielerfassung (ATR) ein. Ablehnung wird hingenommen: Die folgende
+    /// Feinanzielung meldet dann den eigentlichen Fehler (z. B. 8714 „Zielerfassung nicht eingeschaltet“).
+    fn atr_ein(&mut self) -> Erg<()> {
+        self.versuch(rpc::SET_ATR, "1")?;
+        Ok(())
+    }
+
+    /// Feinanzielung und LOCK auf das Ziel im Sichtfeld, in der Reihenfolge der Leica-GeoCOM-Referenz:
+    /// ATR ein (18005) – Feinanzielung (9037) – LOCK ein (18007) – Einrasten (9013) – Status (6021).
+    /// ATR muss vor LOCK eingeschaltet werden, weil das Einschalten von ATR einen aktiven LOCK-Modus wieder auf
+    /// ATR zurückstellt; MOT_LockIn setzt eine erfolgreiche Feinanzielung voraus.
     fn raste_ein(&mut self) -> Erg<()> {
-        self.ruf(rpc::SET_LOCK, "1")?;
-        self.ruf(rpc::FINE_ADJUST, FEINSUCHE)?;
-        self.ruf(rpc::LOCK_IN, "")?;
-        let bis = Instant::now() + Duration::from_secs(2);
-        while self.lockstatus()? != rpc::LOCKED_IN {
+        self.atr_ein()?;
+        self.ruf_lock(rpc::FINE_ADJUST, FEINSUCHE)?;
+        self.ruf_lock(rpc::SET_LOCK, "1")?;
+        self.ruf_lock(rpc::LOCK_IN, "")?;
+        let bis = Instant::now() + WARTEN_EINRASTEN;
+        // Ohne lesbaren Status gilt ein erfolgreiches MOT_LockIn als eingerastet
+        while self.status_lesbar && self.lockstatus()? != rpc::LOCKED_IN {
             if Instant::now() >= bis {
                 return Err(Fehler::Text("Ziel angezielt, aber nicht eingerastet".into()));
             }
@@ -898,6 +993,53 @@ impl Werk {
             s.zustand = Zustand::Eingerastet;
         });
         self.starte_tracking()
+    }
+
+    /// Ist LOCK am Instrument eingeschaltet? AUS_GetUserLockState (18008) beantwortet das iCR70 auch dann, wenn es
+    /// MOT_ReadLockStatus (6021) und die Steuerbefehle mit GRC 27 ablehnt. `None`: nicht lesbar.
+    fn lock_am_geraet(&mut self) -> Erg<Option<bool>> {
+        Ok(self.versuch(rpc::GET_LOCK, "")?.and_then(|a| a.daten.first().map(|t| t.trim() == "1")))
+    }
+
+    /// Wurde LOCK am Instrument eingeschaltet (LOCK-Taste, Prismensuche des Geräts), übernimmt das Feldbuch die
+    /// Zielverfolgung samt laufender Streckenmessung; wird er dort wieder ausgeschaltet, endet sie auch im Feldbuch.
+    fn pruefe_lock_taste(&mut self) -> Erg<()> {
+        if self.opt().vorgabe.modus != MessModus::Prisma || (self.verfolgt && !self.lock_vom_geraet) {
+            return Ok(());
+        }
+        if !self.faellig(T_TASTE, TAKT_TASTE) {
+            return Ok(());
+        }
+        let an = match self.lock_am_geraet()? {
+            Some(an) => an,
+            // Ersatz: eingerastet laut 6021
+            None if self.status_lesbar => {
+                self.versuch(rpc::GET_LOCK_STATUS, "")?.and_then(|a| a.daten.first()?.trim().parse::<i32>().ok()) == Some(rpc::LOCKED_IN)
+            }
+            None => return Ok(()),
+        };
+        if self.verfolgt {
+            if !an {
+                // Am Instrument ausgeschaltet: nur das Feldbuch beendet die Verfolgung, kein Befehl ans Gerät
+                self.lock_aus()?;
+                self.hinweis("LOCK am Instrument ausgeschaltet");
+            }
+            return Ok(());
+        }
+        if !an {
+            return Ok(());
+        }
+        self.richte_ein()?;
+        self.letzte = None;
+        self.verloren_seit = None;
+        self.lock_vom_geraet = true;
+        self.verfolgt = true;
+        self.status(|s| {
+            s.verfolgt = true;
+            s.zustand = Zustand::Eingerastet;
+        });
+        self.hinweis("LOCK am Instrument eingeschaltet – Zielverfolgung übernommen");
+        if self.tracking { Ok(()) } else { self.starte_tracking() }
     }
 
     /// Sucht (Sichtfeld, Fenster, ggf. rundum) und rastet ein. Schlägt alles fehl, ist LOCK danach aus.
@@ -917,10 +1059,10 @@ impl Werk {
             self.zustand(Zustand::Sucht);
             self.hinweis(if stufe == 0 { "Suche im Fenster" } else { "Rundumsuche (SpeedSearch)" });
             let gefunden = if stufe == 0 {
-                self.ruf(rpc::SEARCH, FENSTER)
+                self.ruf_lock(rpc::SEARCH, FENSTER)
             } else {
                 self.versuch(rpc::PS_ENABLE_RANGE, "0")?;
-                self.ruf(rpc::PS_SEARCH_NEXT, "1,0")
+                self.ruf_lock(rpc::PS_SEARCH_NEXT, "1,0")
             };
             match gefunden.and_then(|_| self.raste_ein()) {
                 Ok(()) => return Ok(()),
@@ -990,6 +1132,10 @@ impl Werk {
         self.stillstand.leeren();
         if neu {
             self.hinweis(if st == rpc::PREDICTION { "Ziel verdeckt – warte" } else { "Ziel verloren – warte" });
+        }
+        // Ein über die LOCK-Taste eingeschalteter LOCK sucht selbst wieder; das Feldbuch greift nicht ein
+        if self.lock_vom_geraet {
+            return Ok(());
         }
         if seit.elapsed() >= WARTEN_WIEDER { self.suche_neu() } else { Ok(()) }
     }
@@ -1164,10 +1310,16 @@ impl Werk {
                 let _ = self.tx.send(Meldung::Laser(Ok(*an)));
             }
             Auftrag::AtrZielen => {
+                // ATR einschalten würde einen am Instrument eingeschalteten LOCK abschalten
+                if self.verfolgt || self.lock_am_geraet()? == Some(true) {
+                    self.hinweis("Info: LOCK ist am Instrument eingeschaltet – ATR-Anzielen entfällt");
+                    return Ok(());
+                }
                 self.prisma_noetig()?;
                 self.richte_ein()?;
                 self.zustand(Zustand::Sucht);
-                self.ruf(rpc::FINE_ADJUST, FEINSUCHE)?;
+                self.atr_ein()?;
+                self.ruf_lock(rpc::FINE_ADJUST, FEINSUCHE)?;
                 self.hinweis("Prisma angezielt (ATR)");
             }
             Auftrag::Einrasten { rundum } => {
@@ -1176,7 +1328,11 @@ impl Werk {
                 self.suche(*rundum)?;
                 self.hinweis("Prisma eingerastet");
             }
-            Auftrag::LockAus => self.lock_aus()?,
+            Auftrag::LockAus => {
+                // Ausdrücklicher Wunsch: auch einen über die Taste eingeschalteten LOCK abschalten
+                self.lock_vom_geraet = false;
+                self.lock_aus()?;
+            }
             Auftrag::Fortsetzen => {
                 if self.verfolgt && !self.tracking {
                     self.starte_tracking()?;
@@ -1364,16 +1520,25 @@ impl Werk {
                 self.warte_auf_stillstand(&o)?;
             }
         } else if o.vorgabe.modus == MessModus::Prisma && o.atr_vor_messung {
-            if sperre(&self.g.status).hat_lock {
+            if self.lock_am_geraet()? == Some(true) {
+                // ATR ein (18005) würde den LOCK am Instrument auf ATR zurückstellen
+                self.hinweis("Info: LOCK ist am Instrument eingeschaltet – gemessen wird ohne ATR");
+            } else if sperre(&self.g.status).hat_lock {
                 self.zustand(Zustand::Sucht);
-                self.ruf(rpc::FINE_ADJUST, FEINSUCHE)?;
+                self.atr_ein()?;
+                match self.ruf_lock(rpc::FINE_ADJUST, FEINSUCHE) {
+                    Ok(_) => {}
+                    // Ohne ATR-Freischaltung wird trotzdem gemessen
+                    Err(Fehler::Gesperrt(nr)) => self.hinweis(format!("Info: gemessen wird ohne ATR. {}", lock_fehlt(nr))),
+                    Err(e) => return Err(e),
+                }
             } else {
                 self.hinweis("ATR nicht verfügbar – gemessen wird ohne automatische Feinanzielung");
             }
         }
         self.zustand(Zustand::Misst);
         // Ohne LOCK und ohne ATR: den aktuellen Wert der laufenden Messung übernehmen (wie iCON build)
-        let mit_atr = o.atr_vor_messung && sperre(&self.g.status).hat_lock;
+        let mit_atr = o.atr_vor_messung && sperre(&self.g.status).hat_lock && self.gesperrt_durch.is_none() && !self.lock_vom_geraet;
         let ergebnis = if !self.verfolgt && !mit_atr && self.dauer_gewuenscht() {
             self.messe_laufend(&o, zielhoehe)
         } else {
@@ -1769,6 +1934,106 @@ mod tests {
         d.sende(Auftrag::Einrasten { rundum: true });
         warte(10, || d.status().live.is_some() && !d.beschaeftigt());
         (d, w)
+    }
+
+    #[test]
+    fn einrasten_in_der_leica_reihenfolge() {
+        let (d, w) = eingerastet(optionen(), |_| {});
+        let p = w.lock().unwrap().protokoll.clone();
+        let pos = |muster: &str| p.iter().position(|z| z.starts_with(muster)).unwrap_or_else(|| panic!("{muster} fehlt"));
+        let atr = pos("%R1Q,18005,");
+        let fein = p.iter().skip(atr).position(|z| z.starts_with("%R1Q,9037,")).unwrap() + atr;
+        let lock = p.iter().skip(fein).position(|z| z.starts_with("%R1Q,18007,") && z.ends_with(":1")).unwrap() + fein;
+        let lock_in = p.iter().skip(lock).position(|z| z.starts_with("%R1Q,9013,")).unwrap() + lock;
+        assert!(atr < fein && fein < lock && lock < lock_in);
+        assert!(p[lock_in..].iter().any(|z| z.starts_with("%R1Q,6021,")));
+        assert_eq!(d.status().zustand, Zustand::Eingerastet);
+    }
+
+    #[test]
+    fn abgelehnte_lesebefehle_sperren_lock_nicht() {
+        // Firmware, die 18008 und 6021 mit GRC 27 ablehnt, ATR und LOCK aber ausführt
+        let (d, w) = eingerastet(optionen(), |w| {
+            w.abgelehnt = vec![(rpc::GET_LOCK, 27), (rpc::GET_LOCK_STATUS, 27)];
+        });
+        assert!(d.status().hat_lock && !d.status().lock_gesperrt);
+        assert!(d.status().verfolgt);
+        assert!(w.lock().unwrap().protokoll.iter().any(|z| z.starts_with("%R1Q,9013,")));
+        d.sende(Auftrag::Messen(1.5));
+        assert!(messung(&d).unwrap().schraegstrecke_m.is_some());
+    }
+
+    #[test]
+    fn lock_taste_wird_trotz_grc27_uebernommen_und_nie_abgeschaltet() {
+        // iCR70 wie im Feld: 6021 und alle Steuerbefehle mit GRC 27, 18008 lesbar
+        let (d, w) = starte(Optionen { dauermessung: true, ..optionen() }, |w| {
+            w.abgelehnt = [rpc::GET_LOCK_STATUS, rpc::FINE_ADJUST, rpc::SET_LOCK, rpc::LOCK_IN, rpc::SET_ATR, rpc::SEARCH, rpc::PS_SEARCH_NEXT]
+                .into_iter()
+                .map(|nr| (nr, 27))
+                .collect();
+        });
+        warte(5, || d.status().zustand == Zustand::Ruhe);
+        // LOCK-Taste am Instrument
+        {
+            let mut w = w.lock().unwrap();
+            w.lock = true;
+            w.eingerastet = true;
+            w.protokoll.clear();
+        }
+        warte(5, || d.status().verfolgt);
+        d.sende(Auftrag::Messen(1.5));
+        assert!(messung(&d).unwrap().schraegstrecke_m.is_some());
+        d.sende(Auftrag::Uebernehmen(1.5));
+        assert!(messung(&d).unwrap().schraegstrecke_m.is_some());
+        d.stopp();
+        thread::sleep(Duration::from_millis(400));
+        let p = w.lock().unwrap().protokoll.clone();
+        assert!(!p.iter().any(|z| z.starts_with("%R1Q,18005,")), "ATR ein würde den LOCK abschalten");
+        assert!(!p.iter().any(|z| z.starts_with("%R1Q,18007,") && z.ends_with(":0")), "LOCK aus darf nicht gesendet werden");
+        // Am Instrument ausgeschaltet: das Feldbuch folgt
+        w.lock().unwrap().lock = false;
+        warte(5, || !d.status().verfolgt);
+    }
+
+    #[test]
+    fn grc27_beim_lock_status_verhindert_messen_und_fast_nicht() {
+        // LOCK ist eingerastet, danach lehnt das Gerät 6021 und alle ATR/LOCK-Steuerbefehle mit GRC 27 ab
+        let (d, w) = eingerastet(optionen(), |_| {});
+        w.lock().unwrap().abgelehnt = [rpc::GET_LOCK_STATUS, rpc::GET_LOCK, rpc::FINE_ADJUST, rpc::SET_LOCK, rpc::LOCK_IN, rpc::SET_ATR]
+            .into_iter()
+            .map(|nr| (nr, 27))
+            .collect();
+        d.sende(Auftrag::Messen(1.5));
+        assert!(messung(&d).unwrap().schraegstrecke_m.is_some());
+        assert!(d.status().meldung.contains("Info") || d.status().verfolgt);
+        d.sende(Auftrag::Uebernehmen(1.5));
+        assert!(messung(&d).unwrap().schraegstrecke_m.is_some());
+    }
+
+    #[test]
+    fn abgelehnter_steuerbefehl_nennt_den_rpc() {
+        let (d, _) = starte(optionen(), |w| w.abgelehnt = vec![(rpc::LOCK_IN, 27)]);
+        warte(5, || d.status().zustand == Zustand::Ruhe);
+        d.sende(Auftrag::Einrasten { rundum: true });
+        warte(5, || !d.beschaeftigt());
+        let st = d.status();
+        assert!(st.lock_gesperrt && !st.hat_lock && !st.verfolgt);
+        assert!(st.meldung.contains("RPC 9013"), "{}", st.meldung);
+    }
+
+    #[test]
+    fn lock_taste_am_geraet_wird_uebernommen() {
+        let (d, w) = starte(optionen(), |_| {});
+        warte(5, || d.status().zustand == Zustand::Ruhe);
+        // LOCK-Taste: das Gerät sucht selbst und rastet ein
+        {
+            let mut w = w.lock().unwrap();
+            w.atr = true;
+            w.lock = true;
+            w.eingerastet = true;
+        }
+        warte(5, || d.status().verfolgt && d.status().live.is_some());
+        assert_eq!(d.status().zustand, Zustand::Eingerastet);
     }
 
     fn messung(d: &Dienst) -> Result<TachymeterMessung, String> {

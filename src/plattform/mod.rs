@@ -101,6 +101,13 @@ pub struct PortListe {
     pub hinweise: Vec<String>,
 }
 
+/// Ist `name` eine Kennung, die sich auf dieser Plattform öffnen lässt? Windows: `COM…`;
+/// Android: `bt:…` (Bluetooth-SPP) oder `usb:…` (USB-Seriell).
+pub fn port_gueltig(name: &str) -> bool {
+    let praefixe: &[&str] = if ANDROID { &["bt:", "usb:"] } else { &["COM"] };
+    praefixe.iter().any(|p| name.len() > p.len() && name.get(..p.len()).is_some_and(|a| a.eq_ignore_ascii_case(p)))
+}
+
 /// Anzeigetext einer Schnittstelle aus der Liste; unbekannte zeigen ihre Kennung.
 pub fn port_anzeige(ports: &[PortInfo], name: &str) -> String {
     ports.iter().find(|p| p.name == name).map_or_else(|| name.to_string(), |p| p.beschreibung.clone())

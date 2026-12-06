@@ -1223,7 +1223,13 @@ impl Geraet {
                 self.schalter_ergebnis = Some(TestErgebnis { ok, text });
             }
             Meldung::ZielVerloren => crate::grundlagen::ton::fehler(),
-            Meldung::Pruefbericht(b) => self.robotik_bericht = Some(b),
+            Meldung::Pruefbericht(b) => {
+                // auch im Protokollfenster zeigen (und damit im Kommunikationsprotokoll)
+                for z in b.lines().filter(|z| !z.trim().is_empty()) {
+                    self.schreibe(z.to_string());
+                }
+                self.robotik_bericht = Some(b);
+            }
         }
     }
 }

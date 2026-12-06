@@ -1,6 +1,6 @@
 [package]
 name = "feldbuch-nt"
-version = "0.13.0"
+version = "0.13.5"
 edition = "2024"
 
 # Bibliothek: gemeinsamer Code für Windows (feldbuch-nt.exe) und Android (Feldbuch-Android)

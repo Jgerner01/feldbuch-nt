@@ -101,9 +101,24 @@ fn verbinde(env: &mut JNIEnv, act: &JObject, adresse: &str) -> jni::errors::Resu
     let uuid_text = env.new_string(SPP_UUID)?;
     let uuid = env.call_static_method("java/util/UUID", "fromString", "(Ljava/lang/String;)Ljava/util/UUID;", &[JValue::Object(&uuid_text)])?.l()?;
     let mut letzter_fehler = String::new();
-    for methode in ["createRfcommSocketToServiceRecord", "createInsecureRfcommSocketToServiceRecord"] {
-        let socket = env.call_method(&geraet, methode, "(Ljava/util/UUID;)Landroid/bluetooth/BluetoothSocket;", &[JValue::Object(&uuid)])?.l()?;
+    // 1. gesichert über SDP, 2. ungesichert über SDP, 3. direkt Kanal 1 (verborgene API): viele ältere
+    //    SPP-Module in Tachymetern melden den SPP-Dienst nicht korrekt per SDP und sind nur so erreichbar.
+    let versuche = [
+        ("createRfcommSocketToServiceRecord", "(Ljava/util/UUID;)Landroid/bluetooth/BluetoothSocket;", JValue::Object(&uuid)),
+        ("createInsecureRfcommSocketToServiceRecord", "(Ljava/util/UUID;)Landroid/bluetooth/BluetoothSocket;", JValue::Object(&uuid)),
+        ("createRfcommSocket", "(I)Landroid/bluetooth/BluetoothSocket;", JValue::Int(1)),
+    ];
+    for (methode, signatur, argument) in versuche {
+        let socket = match env.call_method(&geraet, methode, signatur, &[argument]).and_then(|s| s.l()) {
+            Ok(s) if !s.is_null() => s,
+            _ => {
+                let f = java_fehler(env).unwrap_or_else(|| "kein Socket".into());
+                log::warn!("Bluetooth {methode}: {f}");
+                continue;
+            }
+        };
         if env.call_method(&socket, "connect", "()V", &[]).is_ok() {
+            log::info!("Bluetooth verbunden über {methode}");
             let eingang = env.call_method(&socket, "getInputStream", "()Ljava/io/InputStream;", &[])?.l()?;
             let ausgang = env.call_method(&socket, "getOutputStream", "()Ljava/io/OutputStream;", &[])?.l()?;
             return Ok(Ok(Verbindung {
@@ -113,8 +128,11 @@ fn verbinde(env: &mut JNIEnv, act: &JObject, adresse: &str) -> jni::errors::Resu
             }));
         }
         letzter_fehler = java_fehler(env).unwrap_or_default();
+        log::warn!("Bluetooth {methode}: {letzter_fehler}");
         let _ = env.call_method(&socket, "close", "()V", &[]);
         let _ = java_fehler(env);
+        // dem Stack Zeit geben, den abgebrochenen Kanal freizugeben
+        std::thread::sleep(Duration::from_millis(300));
     }
     Ok(Err(format!("Bluetooth-Verbindung fehlgeschlagen. Ist das Gerät eingeschaltet und in Reichweite? ({letzter_fehler})")))
 }

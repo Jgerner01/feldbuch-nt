@@ -106,7 +106,7 @@ pub fn leiste(ui: &mut egui::Ui, geraet: &mut Geraet) {
         ui.colored_label(Color32::RED, "⚠ Akku des Instruments fast leer");
     }
     if st.verbunden && st.lock_gesperrt {
-        ui.colored_label(FARBE_SUCHT, "⚠ ATR/LOCK am Gerät nicht verfügbar (GRC 27) – GeoCOM-Robotik-Freischaltung prüfen. Messen von Hand ist möglich.");
+        ui.colored_label(FARBE_SUCHT, "⚠ Das Gerät hat einen ATR/LOCK-Befehl mit GRC 27 abgelehnt (Einzelheiten in der Meldung) – GeoCOM-Robotik-Freischaltung prüfen. Messen von Hand und LOCK über die Taste am Instrument sind möglich.");
     }
     if let Some(w) = &st.warnung {
         ui.horizontal_wrapped(|ui| {
@@ -163,7 +163,11 @@ fn zeichne_joystick(ui: &mut egui::Ui, geraet: &mut Geraet) {
 /// Pfad des Rohprotokolls eines Projekts (Simulation getrennt, damit sie nie als Nachweis gilt).
 pub fn rohlog_pfad(e: &Einstellungen) -> Option<PathBuf> {
     let zusatz = if simulation::eingeschaltet() { "-Simulation" } else { "" };
-    e.ist_geladen().then(|| e.get_pfad(&format!("{}-GeoCOM{zusatz}.log", e.projekt_name)))
+    if e.ist_geladen() {
+        return Some(e.get_pfad(&format!("{}-GeoCOM{zusatz}.log", e.projekt_name)));
+    }
+    // Android ohne Projekt: im per USB vom PC lesbaren App-Speicher (Fehlersuche am Gerät)
+    crate::plattform::ANDROID.then(|| crate::plattform::projekt_basis().join(format!("Ohne-Projekt-GeoCOM{zusatz}.log")))
 }
 
 /// Koordinaten des verfolgten Prismenstandorts (Bodenpunkt) aus der laufenden Messung.
@@ -252,7 +256,14 @@ pub fn gruppe(ui: &mut egui::Ui, projekt: &Projekt, geraet: &mut Geraet, wiederg
         });
         if let Some(b) = geraet.robotik_bericht.take() {
             let name = format!("{}-{}.txt", if b.starts_with("LOCK-Tasten") { "LOCK-Tasten-Test" } else { "ATR-LOCK-Test" }, jetzt().format("%Y%m%d-%H%M%S"));
-            let pfad = if e.ist_geladen() { e.get_pfad(&name) } else { crate::grundlagen::pfade::benutzer_get(&name) };
+            // Ohne Projekt: unter Android in den per USB vom PC lesbaren App-Speicher (Ordner „Projekte“)
+            let pfad = if e.ist_geladen() {
+                e.get_pfad(&name)
+            } else if crate::plattform::ANDROID {
+                crate::plattform::projekt_basis().join(&name)
+            } else {
+                crate::grundlagen::pfade::benutzer_get(&name)
+            };
             *meldung = match std::fs::write(&pfad, b) {
                 Ok(()) => format!("Bericht gespeichert: {}", pfad.display()),
                 Err(t) => format!("Bericht konnte nicht gespeichert werden: {t}"),

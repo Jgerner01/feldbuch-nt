@@ -26,6 +26,8 @@ pub struct Welt {
     pub sichtbar: bool,
     /// Fensterbreite, in der ATR das Ziel ohne Suche findet [rad].
     pub atr_feld: f64,
+    /// ATR eingeschaltet (nach dem Einschalten des Geräts aus).
+    pub atr: bool,
     pub lock: bool,
     pub eingerastet: bool,
     pub laser: bool,
@@ -63,6 +65,7 @@ impl Default for Welt {
             prisma: [5.0, 19.0, 0.4],
             sichtbar: true,
             atr_feld: 0.02,
+            atr: false,
             lock: false,
             eingerastet: false,
             laser: false,
@@ -156,12 +159,20 @@ impl Welt {
                 ok()
             }
             rpc::GET_LOCK => (0, i32::from(self.lock).to_string()),
-            rpc::GET_ATR => (0, "1".into()),
+            // Wie am Gerät: ATR einschalten stellt einen aktiven LOCK-Modus zurück auf ATR
+            rpc::SET_ATR => {
+                self.atr = w(0) != 0.0;
+                self.lock = false;
+                self.eingerastet = false;
+                ok()
+            }
+            rpc::GET_ATR => (0, i32::from(self.atr).to_string()),
             rpc::GET_LOCK_STATUS => (0, if !self.eingerastet { "0" } else if self.sichtbar { "1" } else { "2" }.to_string()),
             rpc::LOCK_IN if self.lock && im_feld => {
                 self.eingerastet = true;
                 ok()
             }
+            rpc::FINE_ADJUST | rpc::SEARCH if !self.atr && !self.lock => (8714, String::new()),
             rpc::FINE_ADJUST | rpc::SEARCH => {
                 let fenster = |x: f64| (x / 2.0).max(self.atr_feld);
                 if self.im_fenster(fenster(w(0)), fenster(w(1))) {

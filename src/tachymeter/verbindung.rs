@@ -31,8 +31,9 @@ const MAX_ZEILENLAENGE: usize = 65_536;
 /// Wartezeit nach dem Öffnen, bis das Gerät bereit ist (Bluetooth-Adapter).
 const PAUSE_NACH_OEFFNEN_MS: u64 = 150;
 /// Längste Wartezeit beim Öffnen des Ports. Ein Bluetooth-COM-Port kann beim Öffnen sonst sehr lange hängen,
-/// wenn das Gerät ausgeschaltet oder außer Reichweite ist.
-pub const VERBINDEN_TIMEOUT: Duration = Duration::from_secs(10);
+/// wenn das Gerät ausgeschaltet oder außer Reichweite ist. Unter Android probiert der Aufbau nacheinander
+/// mehrere RFCOMM-Varianten (je bis etwa 5 s), daher dort länger.
+pub const VERBINDEN_TIMEOUT: Duration = Duration::from_secs(if plattform::ANDROID { 25 } else { 10 });
 /// Anfang des Fehlertextes bei Zeitüberschreitung.
 pub const TEXT_ZEITUEBERSCHREITUNG: &str = "Zeitüberschreitung";
 

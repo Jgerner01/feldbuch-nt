@@ -482,7 +482,11 @@ impl KommunikationAnsicht {
         ui.group(|ui| {
             ui.set_width(ui.available_width());
             ui.strong("Bluetooth-Geräte (gekoppelt)");
-            ui.label("Die Liste der gekoppelten Geräte steht in den Windows-Bluetooth-Einstellungen; vorhandene COM-Ports siehe oben.");
+            ui.label(if crate::plattform::ANDROID {
+                "Gekoppelte Geräte erscheinen oben in der Geräteliste. Neue Geräte in den Android-Bluetooth-Einstellungen koppeln."
+            } else {
+                "Die Liste der gekoppelten Geräte steht in den Windows-Bluetooth-Einstellungen; vorhandene COM-Ports siehe oben."
+            });
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 let knopf = egui::Button::new(RichText::new("+ Neues Gerät koppeln").strong().color(Color32::WHITE))
@@ -492,7 +496,12 @@ impl KommunikationAnsicht {
                     let ergebnis = crate::plattform::bluetooth_einstellungen();
                     match ergebnis {
                         Ok(_) => {
-                            self.meldung = "Füge ein Gerät in den Windows-Einstellungen hinzu. Klicke dann auf 'Aktualisieren'.".to_string();
+                            self.meldung = if crate::plattform::ANDROID {
+                                "Gerät in den Android-Einstellungen koppeln, dann „Aktualisieren“ tippen."
+                            } else {
+                                "Füge ein Gerät in den Windows-Einstellungen hinzu. Klicke dann auf 'Aktualisieren'."
+                            }
+                            .to_string();
                             self.fehler = false;
                         }
                         Err(_) => {
@@ -501,7 +510,10 @@ impl KommunikationAnsicht {
                         }
                     }
                 }
-                ui.label(RichText::new("Öffnet Windows Bluetooth-Einstellungen.").italics());
+                ui.label(
+                    RichText::new(if crate::plattform::ANDROID { "Öffnet die Android-Bluetooth-Einstellungen." } else { "Öffnet Windows Bluetooth-Einstellungen." })
+                        .italics(),
+                );
             });
         });
     }
@@ -688,8 +700,12 @@ impl KommunikationAnsicht {
             return;
         }
         let simuliert = geraet.hat_zielverfolgung() && crate::tachymeter::robotik::simulation::eingeschaltet();
-        if !simuliert && (!geraet.einstellung.port.to_uppercase().starts_with("COM") || geraet.einstellung.port.len() <= 3) {
-            self.meldung = "Bitte einen gültigen COM-Port auswählen.".to_string();
+        if !simuliert && !crate::plattform::port_gueltig(&geraet.einstellung.port) {
+            self.meldung = if crate::plattform::ANDROID {
+                "Bitte ein Bluetooth- oder USB-Gerät auswählen.".to_string()
+            } else {
+                "Bitte einen gültigen COM-Port auswählen.".to_string()
+            };
             self.fehler = true;
             return;
         }
