@@ -682,7 +682,8 @@ impl Werk {
         let o = self.opt();
         // LOCK am Instrument: wie im ICR70-Test nur das Trackingprogramm starten – kein Stopp der Messung,
         // kein EDM-, Zieltyp- oder Prismenwechsel
-        if self.lock_beim_verbinden && o.vorgabe.modus == MessModus::Prisma && (self.lock_vom_geraet || o.weiterverfolgen) {
+        // Unabhängig vom eingestellten Messmodus: Mit LOCK zielt das Instrument auf ein Prisma
+        if self.lock_beim_verbinden && (self.lock_vom_geraet || o.weiterverfolgen) {
             self.uebernimm_lock("LOCK am Instrument aktiv – Zielverfolgung übernommen, Einstellungen bleiben unverändert")
         } else if self.verfolgt && o.weiterverfolgen {
             self.nimm_wieder_auf()
@@ -1106,7 +1107,8 @@ impl Werk {
     /// Wurde LOCK am Instrument eingeschaltet (LOCK-Taste, Prismensuche des Geräts), übernimmt das Feldbuch die
     /// Zielverfolgung samt laufender Streckenmessung; wird er dort wieder ausgeschaltet, endet sie auch im Feldbuch.
     fn pruefe_lock_taste(&mut self) -> Erg<()> {
-        if self.opt().vorgabe.modus != MessModus::Prisma || (self.verfolgt && !self.lock_vom_geraet) {
+        // Auch im Modus Reflektorlos: Die LOCK-Taste stellt das Instrument selbst auf Prisma um
+        if self.verfolgt && !self.lock_vom_geraet {
             return Ok(());
         }
         if !self.faellig(T_TASTE, TAKT_TASTE) {
@@ -1138,6 +1140,8 @@ impl Werk {
     /// Übernimmt einen am Instrument aktiven LOCK wie der ICR70-Test: nur Trackingprogramm (2020) und Messstart
     /// (2008 „1“). Ziel, EDM-Programm, Prisma und Laser bleiben unverändert, sonst endet der LOCK am Gerät.
     fn uebernimm_lock(&mut self, text: &str) -> Erg<()> {
+        // Das Instrument hat Ziel und EDM-Programm selbst umgestellt: nach dem LOCK die Vorgabe wieder anwenden
+        self.angewandt = None;
         self.letzte = None;
         self.verloren_seit = None;
         self.verfolgt = true;
@@ -1151,7 +1155,7 @@ impl Werk {
 
     /// Vor Messen/Fast: Ist LOCK am Instrument an, das Feldbuch hat es aber noch nicht bemerkt, wird er übernommen.
     fn bemerke_lock_am_geraet(&mut self) -> Erg<()> {
-        if self.verfolgt || self.opt().vorgabe.modus != MessModus::Prisma || self.lock_am_geraet()? != Some(true) {
+        if self.verfolgt || self.lock_am_geraet()? != Some(true) {
             return Ok(());
         }
         self.lock_vom_geraet = true;
@@ -2617,6 +2621,30 @@ mod tests {
         // Beim Verbinden wird eine liegen gebliebene Messung beendet, aber keine neue gestartet
         assert!(p.iter().any(|z| z.contains(",2008,") && z.ends_with(":3,1")));
         assert!(!p.iter().any(|z| z.contains(",2008,") && z.ends_with(":1,1")));
+    }
+
+    #[test]
+    fn lock_taste_wird_auch_im_modus_reflektorlos_uebernommen() {
+        // Feldbuch auf „Reflektorlos kurz“, am Instrument wird LOCK gedrückt (Log 06.12.2026)
+        let mut o = optionen();
+        o.vorgabe.modus = MessModus::ReflektorlosKurz;
+        let (d, w) = starte(o, |w| {
+            w.lock_empfindlich = true;
+            w.abgelehnt = vec![(rpc::GET_LOCK_STATUS, 27)];
+        });
+        warte(5, || d.status().zustand == Zustand::Ruhe);
+        {
+            let mut w = w.lock().unwrap();
+            w.lock = true;
+            w.eingerastet = true;
+            w.protokoll.clear();
+        }
+        warte(5, || d.status().verfolgt && d.status().live.is_some());
+        d.sende(Auftrag::Messen(1.5));
+        assert_eq!(messung(&d).unwrap().lock_status.as_deref(), Some("LOCKED_IN"));
+        let w = w.lock().unwrap();
+        assert!(!w.protokoll.iter().any(|z| z.starts_with("%R1Q,17021,")), "Zieltyp umgestellt");
+        assert!(w.lock && w.eingerastet, "LOCK am Instrument beendet");
     }
 
     #[test]
