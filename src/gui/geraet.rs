@@ -196,7 +196,7 @@ impl Geraet {
             robotik: Status::default(),
             robotik_optionen: Optionen {
                 vorgabe: Vorgabe::aus_einstellungen(e),
-                dauermessung: true,
+                dauermessung: false,
                 atr_vor_messung: true,
                 stillstand_warten: true,
                 stillstand_lage_mm: 3.0,

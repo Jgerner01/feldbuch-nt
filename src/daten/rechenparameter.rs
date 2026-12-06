@@ -129,7 +129,7 @@ pub struct RobotikParameter {
 impl Default for RobotikParameter {
     fn default() -> Self {
         Self {
-            dauermessung: true,
+            dauermessung: false,
             a_taste_fast: false,
             atr_vor_messung: true,
             stillstand_warten: true,

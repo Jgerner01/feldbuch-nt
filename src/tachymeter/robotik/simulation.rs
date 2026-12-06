@@ -45,6 +45,8 @@ pub struct Welt {
     pub bewegt: bool,
     /// Befehle, die keine Antwort liefern (Tests).
     pub stumm: Vec<i32>,
+    /// Das Gerät beantwortet nichts, die Leitung bleibt offen (iCR70 nach der LOCK-Taste).
+    pub schweigt: bool,
     /// Befehle, die das Gerät mit diesem Returncode ablehnt (Tests).
     pub abgelehnt: Vec<(i32, i32)>,
     /// Laufzeit je Befehl und verkehrte Drehrichtung (Tests).
@@ -81,6 +83,7 @@ impl Default for Welt {
             unterbrochen: false,
             bewegt: false,
             stumm: Vec::new(),
+            schweigt: false,
             abgelehnt: Vec::new(),
             verzoegerung: Duration::ZERO,
             verkehrt: false,
@@ -274,7 +277,7 @@ impl Leitung for SimLeitung {
         };
         let (nr, tr) = kopf.split_once(',').unwrap_or((kopf, "0"));
         let nr: i32 = nr.trim().parse().unwrap_or(-1);
-        if w.stumm.contains(&nr) {
+        if w.stumm.contains(&nr) || w.schweigt {
             return Ok(());
         }
         if let Some(z) = w.stoerzeile.take() {

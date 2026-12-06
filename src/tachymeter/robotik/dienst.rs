@@ -33,6 +33,8 @@ const TAKT_HERZSCHLAG: Duration = Duration::from_secs(3);
 const TAKT_AKKU: Duration = Duration::from_secs(60);
 const TAKT_JOYSTICK: Duration = Duration::from_millis(100);
 const WARTEN_NEU_VERBINDEN: Duration = Duration::from_secs(3);
+/// So lange darf das Gerät schweigen, ohne dass die Leitung geschlossen wird (LOCK-Taste: Prismensuche am iCR70).
+const WARTEN_GERAET: Duration = Duration::from_secs(30);
 /// Wartezeit auf das Wiederauftauchen des Ziels.
 const WARTEN_WIEDER: Duration = Duration::from_secs(5);
 /// Höchstens so lange wird auf Stillstand bzw. nach dem Anfahren auf das Prisma gewartet.
@@ -596,27 +598,27 @@ impl Werk {
             match offen {
                 Ok(name) => {
                     schon_verbunden = true;
-                    self.status(|s| {
-                        s.verbunden = true;
-                        s.neu_verbinden = false;
-                        s.zustand = Zustand::Ruhe;
-                        s.geraet.clone_from(&name);
-                    });
-                    let _ = self.tx.send(Meldung::Verbunden(name));
-                    // LOCK am Instrument (z. B. LOCK-Taste, die die Verbindung getrennt hat): wie im ICR70-Test nur das
-                    // Trackingprogramm starten – kein Stopp der Messung, kein EDM-, Zieltyp- oder Prismenwechsel
-                    let o = self.opt();
-                    let ergebnis = if self.lock_beim_verbinden && o.vorgabe.modus == MessModus::Prisma && (self.lock_vom_geraet || o.weiterverfolgen) {
-                        self.uebernimm_lock("LOCK am Instrument aktiv – Zielverfolgung übernommen, Einstellungen bleiben unverändert")
-                    } else if self.verfolgt && o.weiterverfolgen {
-                        self.nimm_wieder_auf()
-                    } else {
-                        self.lock_aus()
-                    };
-                    let f = match ergebnis {
-                        Err(Fehler::Leitung(f)) => f,
-                        Err(Fehler::Zeit(nr)) => format!("keine Antwort auf RPC {nr}"),
-                        _ => self.arbeite(rx),
+                    self.melde_verbunden(&name);
+                    let mut ergebnis = self.nach_verbinden();
+                    let f = loop {
+                        let nr = match ergebnis {
+                            Err(Fehler::Leitung(f)) => break f,
+                            Err(Fehler::Zeit(nr)) => nr,
+                            _ => match self.arbeite(rx) {
+                                Fehler::Zeit(nr) => nr,
+                                Fehler::Leitung(f) => break f,
+                                e => break e.text(),
+                            },
+                        };
+                        if self.ende() {
+                            break String::new();
+                        }
+                        // Schweigen ist am iCR70 kein Abbruch: Nach der LOCK-Taste antwortet es eine Weile nicht. Wie im
+                        // ICR70-Test bleibt die Leitung offen – Schließen und Neuverbinden beendet dort den LOCK.
+                        ergebnis = self.warte_auf_geraet(rx, nr).and_then(|()| {
+                            self.melde_verbunden(&name);
+                            self.nach_verbinden()
+                        });
                     };
                     if self.ende() {
                         break;
@@ -663,6 +665,86 @@ impl Werk {
         }
         self.hinterlasse_ruhe();
         self.leitung = None;
+    }
+
+    fn melde_verbunden(&mut self, name: &str) {
+        self.status(|s| {
+            s.verbunden = true;
+            s.neu_verbinden = false;
+            s.zustand = Zustand::Ruhe;
+            s.geraet = name.to_string();
+        });
+        let _ = self.tx.send(Meldung::Verbunden(name.to_string()));
+    }
+
+    /// Nach dem (Wieder-)Verbinden: LOCK am Instrument übernehmen, eigene Verfolgung fortsetzen oder Ruhe.
+    fn nach_verbinden(&mut self) -> Erg<()> {
+        let o = self.opt();
+        // LOCK am Instrument: wie im ICR70-Test nur das Trackingprogramm starten – kein Stopp der Messung,
+        // kein EDM-, Zieltyp- oder Prismenwechsel
+        if self.lock_beim_verbinden && o.vorgabe.modus == MessModus::Prisma && (self.lock_vom_geraet || o.weiterverfolgen) {
+            self.uebernimm_lock("LOCK am Instrument aktiv – Zielverfolgung übernommen, Einstellungen bleiben unverändert")
+        } else if self.verfolgt && o.weiterverfolgen {
+            self.nimm_wieder_auf()
+        } else {
+            self.lock_aus()
+        }
+    }
+
+    /// Merkt sich, ob LOCK am Instrument an ist. Ein vom Feldbuch gesetzter LOCK bleibt seiner, jeder andere gehört
+    /// dem Instrument; ist der LOCK des Instruments aus, endet auch die Verfolgung im Feldbuch.
+    fn merke_lock_am_geraet(&mut self, lock_an: bool) {
+        if !lock_an {
+            if self.lock_vom_geraet && self.verfolgt {
+                self.verfolgt = false;
+                self.status(|s| s.verfolgt = false);
+            }
+            self.lock_vom_geraet = false;
+        } else if !self.verfolgt {
+            self.lock_vom_geraet = true;
+        }
+        self.lock_beim_verbinden = lock_an;
+    }
+
+    /// Das Gerät schweigt: Leitung offen lassen und bis `WARTEN_GERAET` per NullProc warten. Bleibt es stumm, gilt
+    /// die Verbindung als unterbrochen (`Fehler::Leitung`).
+    fn warte_auf_geraet(&mut self, rx: &Receiver<Auftrag>, nr: i32) -> Erg<()> {
+        self.hinweis(format!(
+            "Gerät antwortet nicht (RPC {nr}) – Verbindung bleibt offen, warte bis zu {} s (z. B. nach der LOCK-Taste)",
+            WARTEN_GERAET.as_secs()
+        ));
+        let _ = self.tx.send(Meldung::Getrennt);
+        self.letzte_messung = None;
+        self.joystick = None;
+        self.g.stopp.store(false, Ordering::SeqCst);
+        self.status(|s| {
+            s.verbunden = false;
+            s.neu_verbinden = true;
+            s.zustand = Zustand::Verbindet;
+            s.live = None;
+            s.winkel = None;
+        });
+        let bis = Instant::now() + WARTEN_GERAET;
+        loop {
+            while let Ok(a) = rx.try_recv() {
+                self.melde_fehler(&a, &Fehler::Text("Gerät antwortet nicht – bitte warten.".into()));
+                self.g.offen.fetch_sub(1, Ordering::SeqCst);
+            }
+            if self.ende() {
+                return Err(Fehler::Leitung(String::new()));
+            }
+            match self.ruf_mit(rpc::NULL_PROC, "", Duration::from_millis(1500)) {
+                Ok(_) | Err(Fehler::Rc(_)) => break,
+                Err(Fehler::Zeit(_)) if Instant::now() < bis => {}
+                Err(Fehler::Zeit(_)) => return Err(Fehler::Leitung(format!("keine Antwort auf RPC {nr}"))),
+                Err(e) => return Err(e),
+            }
+        }
+        let an = self.lock_am_geraet()? == Some(true);
+        self.merke_lock_am_geraet(an);
+        self.naechste = [Instant::now(); PLAETZE];
+        self.hinweis(if an { "Gerät antwortet wieder – LOCK am Instrument ist an" } else { "Gerät antwortet wieder" });
+        Ok(())
     }
 
     /// Beim Trennen: Motor, Tracking, LOCK und Laserpointer aus.
@@ -724,13 +806,7 @@ impl Werk {
             self.status_lesbar &= nr != rpc::GET_LOCK_STATUS;
         }
         self.gesperrt_durch = None;
-        // Ein schon vor dem Abbruch vom Feldbuch gesetzter LOCK bleibt seiner; jeder andere gehört dem Instrument
-        if !lock_an {
-            self.lock_vom_geraet = false;
-        } else if !self.verfolgt {
-            self.lock_vom_geraet = true;
-        }
-        self.lock_beim_verbinden = lock_an;
+        self.merke_lock_am_geraet(lock_an);
         self.status(|s| {
             s.hat_lock = true;
             s.lock_gesperrt = false;
@@ -755,11 +831,12 @@ impl Werk {
         Ok(format!("{name}, Seriennummer {nummer}, Firmware {fw}"))
     }
 
-    /// Bearbeitet Aufträge bis zum Verbindungsabbruch; liefert dessen Text.
-    fn arbeite(&mut self, rx: &Receiver<Auftrag>) -> String {
+    /// Bearbeitet Aufträge, bis die Leitung abbricht (`Fehler::Leitung`, leer beim Beenden) oder das Gerät
+    /// schweigt (`Fehler::Zeit`).
+    fn arbeite(&mut self, rx: &Receiver<Auftrag>) -> Fehler {
         loop {
             if self.ende() {
-                return String::new();
+                return Fehler::Leitung(String::new());
             }
             let schritt = match rx.recv_timeout(Duration::from_millis(20)) {
                 Ok(a) => {
@@ -772,19 +849,18 @@ impl Werk {
                         _ => Ok(()),
                     }
                 }
-                Err(RecvTimeoutError::Disconnected) => return String::new(),
+                Err(RecvTimeoutError::Disconnected) => return Fehler::Leitung(String::new()),
                 Err(RecvTimeoutError::Timeout) => self.takt(),
             };
             match schritt {
                 Ok(()) => {}
-                Err(Fehler::Leitung(t)) => return t,
-                // Ein stummes Gerät gilt als getrennt
-                Err(Fehler::Zeit(nr)) => return format!("keine Antwort auf RPC {nr}"),
+                Err(Fehler::Leitung(t)) => return Fehler::Leitung(t),
+                Err(Fehler::Zeit(nr)) => return Fehler::Zeit(nr),
                 Err(Fehler::Abbruch) => {
                     if !self.ende()
                         && let Err(Fehler::Leitung(t)) = self.nach_stopp()
                     {
-                        return t;
+                        return Fehler::Leitung(t);
                     }
                 }
                 Err(e) => self.hinweis(e.text()),
@@ -2116,6 +2192,34 @@ mod tests {
         assert_eq!(m.edm_modus_roh, Some(EDM_LAUFEND));
         assert!(m.bemerkung.contains('3'));
         warte(5, || d.status().zustand == Zustand::Eingerastet && w.lock().unwrap().edm == EDM_LAUFEND);
+    }
+
+    #[test]
+    fn schweigen_nach_der_lock_taste_schliesst_die_leitung_nicht() {
+        // iCR70: Nach der LOCK-Taste antwortet das Gerät eine Weile nicht; Schließen und Neuverbinden beendet den LOCK
+        let (d, w) = starte(optionen(), |w| {
+            w.lock_empfindlich = true;
+            w.abgelehnt = vec![(rpc::GET_LOCK_STATUS, 27)];
+        });
+        warte(5, || d.status().zustand == Zustand::Ruhe);
+        {
+            let mut w = w.lock().unwrap();
+            w.schweigt = true;
+            w.lock = true;
+            w.eingerastet = true;
+        }
+        warte(10, || !d.status().verbunden);
+        {
+            let mut w = w.lock().unwrap();
+            w.protokoll.clear();
+            w.schweigt = false;
+        }
+        warte(10, || d.status().verbunden && d.status().verfolgt && d.status().live.is_some());
+        d.sende(Auftrag::Messen(1.5));
+        assert_eq!(messung(&d).unwrap().lock_status.as_deref(), Some("LOCKED_IN"));
+        let w = w.lock().unwrap();
+        assert!(!w.protokoll.iter().any(|z| z.starts_with("%R1Q,5004,")), "Leitung wurde neu aufgebaut");
+        assert!(w.lock && w.eingerastet, "LOCK am Instrument beendet");
     }
 
     #[test]
