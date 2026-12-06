@@ -379,6 +379,8 @@ struct Werk {
     /// LOCK wurde am Instrument eingeschaltet (LOCK-Taste), nicht vom Feldbuch: Das Feldbuch schaltet ihn dann
     /// nie selbst ab (kein AUT_SetLockStatus 0, kein ATR ein, keine eigene Suche bei Zielverlust).
     lock_vom_geraet: bool,
+    /// Beim (Neu-)Verbinden war LOCK am Instrument an (die LOCK-Taste trennt beim iCR70 die Funkverbindung).
+    lock_beim_verbinden: bool,
 }
 
 type Erg<T> = Result<T, Fehler>;
@@ -413,6 +415,7 @@ impl Werk {
             status_lesbar: true,
             gesperrt_durch: None,
             lock_vom_geraet: false,
+            lock_beim_verbinden: false,
         }
     }
 
@@ -600,7 +603,16 @@ impl Werk {
                         s.geraet.clone_from(&name);
                     });
                     let _ = self.tx.send(Meldung::Verbunden(name));
-                    let ergebnis = if self.verfolgt && self.opt().weiterverfolgen { self.nimm_wieder_auf() } else { self.lock_aus() };
+                    // LOCK am Instrument (z. B. LOCK-Taste, die die Verbindung getrennt hat): wie im ICR70-Test nur das
+                    // Trackingprogramm starten – kein Stopp der Messung, kein EDM-, Zieltyp- oder Prismenwechsel
+                    let o = self.opt();
+                    let ergebnis = if self.lock_beim_verbinden && o.vorgabe.modus == MessModus::Prisma && (self.lock_vom_geraet || o.weiterverfolgen) {
+                        self.uebernimm_lock("LOCK am Instrument aktiv – Zielverfolgung übernommen, Einstellungen bleiben unverändert")
+                    } else if self.verfolgt && o.weiterverfolgen {
+                        self.nimm_wieder_auf()
+                    } else {
+                        self.lock_aus()
+                    };
                     let f = match ergebnis {
                         Err(Fehler::Leitung(f)) => f,
                         Err(Fehler::Zeit(nr)) => format!("keine Antwort auf RPC {nr}"),
@@ -660,7 +672,8 @@ impl Werk {
         if self.joystick.is_some() || self.motor_an {
             let _ = self.ruf_mit(rpc::MOT_STOP, rpc::MOT_NORMAL, kurz);
         }
-        if self.tracking {
+        // Einen LOCK am Instrument nicht durch Anhalten der Messung stören
+        if self.tracking && !self.lock_vom_geraet {
             let _ = self.ruf_mit(geocom::RPC_TMC_DO_MEASURE, "3,1", kurz);
         }
         // Ein über die LOCK-Taste eingeschalteter LOCK bleibt dem Instrument überlassen
@@ -695,10 +708,14 @@ impl Werk {
         // Lesebefehle entscheiden nicht über ATR/LOCK: Manche Firmware lehnt 18008/6021 mit GRC 27 ab, obwohl
         // die Steuerbefehle funktionieren. Gesperrt wird erst, wenn ein Steuerbefehl selbst ablehnt (`ruf_lock`).
         let mut fehlend = Vec::new();
+        let mut lock_an = false;
         self.status_lesbar = true;
         for nr in [rpc::GET_LOCK, rpc::GET_LOCK_STATUS] {
             let grund = match self.ruf(nr, "") {
-                Ok(_) => continue,
+                Ok(a) => {
+                    lock_an |= nr == rpc::GET_LOCK && a.daten.first().is_some_and(|t| t.trim() == "1");
+                    continue;
+                }
                 Err(Fehler::Rc(rc)) => format!("GRC {rc}"),
                 Err(Fehler::Zeit(_)) => "keine Antwort".to_string(),
                 Err(e) => return Err(e),
@@ -707,14 +724,23 @@ impl Werk {
             self.status_lesbar &= nr != rpc::GET_LOCK_STATUS;
         }
         self.gesperrt_durch = None;
-        self.lock_vom_geraet = false;
+        // Ein schon vor dem Abbruch vom Feldbuch gesetzter LOCK bleibt seiner; jeder andere gehört dem Instrument
+        if !lock_an {
+            self.lock_vom_geraet = false;
+        } else if !self.verfolgt {
+            self.lock_vom_geraet = true;
+        }
+        self.lock_beim_verbinden = lock_an;
         self.status(|s| {
             s.hat_lock = true;
             s.lock_gesperrt = false;
         });
         // Eine vom letzten Lauf (Absturz, iCON) liegen gebliebene Messung beenden; die laufende
         // Streckenmessung beginnt erst mit dem ersten „Messen“, nicht schon nach dem Verbinden
-        self.versuch(geocom::RPC_TMC_DO_MEASURE, "3,1")?;
+        // Bei LOCK am Instrument bleibt dessen Messung unberührt
+        if !lock_an {
+            self.versuch(geocom::RPC_TMC_DO_MEASURE, "3,1")?;
+        }
         self.dauer_gesperrt = false;
         self.dauer_pause = true;
         if !fehlend.is_empty() {
@@ -895,7 +921,7 @@ impl Werk {
         let mut m = mittel(&werte);
         self.ergaenze_zusatzdaten(&mut m)?;
         m.zielhoehe_m = Some(zielhoehe);
-        m.lock_status = Some("AUS".into());
+        m.lock_status = Some(if self.verfolgt { "LOCKED_IN" } else { "AUS" }.into());
         m.bemerkung = if werte.len() > 1 { format!("Mittel aus {} Werten der laufenden Messung", werte.len()) } else { "aus laufender Messung".into() };
         self.dauer_pause = false;
         self.letzte_bewegung.0 = Instant::now();
@@ -1029,17 +1055,31 @@ impl Werk {
         if !an {
             return Ok(());
         }
-        self.richte_ein()?;
+        self.lock_vom_geraet = true;
+        self.uebernimm_lock("LOCK am Instrument eingeschaltet – Zielverfolgung übernommen")
+    }
+
+    /// Übernimmt einen am Instrument aktiven LOCK wie der ICR70-Test: nur Trackingprogramm (2020) und Messstart
+    /// (2008 „1“). Ziel, EDM-Programm, Prisma und Laser bleiben unverändert, sonst endet der LOCK am Gerät.
+    fn uebernimm_lock(&mut self, text: &str) -> Erg<()> {
         self.letzte = None;
         self.verloren_seit = None;
-        self.lock_vom_geraet = true;
         self.verfolgt = true;
         self.status(|s| {
             s.verfolgt = true;
             s.zustand = Zustand::Eingerastet;
         });
-        self.hinweis("LOCK am Instrument eingeschaltet – Zielverfolgung übernommen");
+        self.hinweis(text);
         if self.tracking { Ok(()) } else { self.starte_tracking() }
+    }
+
+    /// Vor Messen/Fast: Ist LOCK am Instrument an, das Feldbuch hat es aber noch nicht bemerkt, wird er übernommen.
+    fn bemerke_lock_am_geraet(&mut self) -> Erg<()> {
+        if self.verfolgt || self.opt().vorgabe.modus != MessModus::Prisma || self.lock_am_geraet()? != Some(true) {
+            return Ok(());
+        }
+        self.lock_vom_geraet = true;
+        self.uebernimm_lock("Info: LOCK ist am Instrument eingeschaltet – gemessen wird aus der laufenden Verfolgung")
     }
 
     /// Sucht (Sichtfeld, Fenster, ggf. rundum) und rastet ein. Schlägt alles fehl, ist LOCK danach aus.
@@ -1115,7 +1155,8 @@ impl Werk {
             if self.tracking {
                 self.lies_live()?;
                 let pause = self.opt().pause_nach;
-                if !pause.is_zero() && self.letzte_bewegung.0.elapsed() >= pause {
+                // Anhalten (2008 „3“, EDM-Programm zurück) kann einen LOCK am Instrument beenden
+                if !pause.is_zero() && !self.lock_vom_geraet && self.letzte_bewegung.0.elapsed() >= pause {
                     self.stoppe_tracking()?;
                     self.status(|s| s.live = None);
                     self.hinweis("Tracking nach Untätigkeit angehalten, LOCK bleibt an");
@@ -1209,9 +1250,7 @@ impl Werk {
             self.letzte_bewegung = (jetzt, p);
         }
         let live = Live { hz, v, s, zeit: jetzt };
-        if !self.verfolgt {
-            self.letzte_messung = Some((m, jetzt));
-        }
+        self.letzte_messung = Some((m, jetzt));
         self.letzte = Some(live.clone());
         self.status(|s| s.live = Some(live));
         Ok(())
@@ -1372,6 +1411,16 @@ impl Werk {
         if self.angewandt == Some(v) {
             return Ok(());
         }
+        if self.lock_vom_geraet {
+            // Zieltyp, EDM-Programm, Prismentyp und Laser umzustellen beendet den LOCK am Instrument: nur prüfen
+            if v.modus == MessModus::Prisma && !self.prismenkonstante_stimmt(v.prismenkonstante_mm)? {
+                return Err(Fehler::Text(format!(
+                    "Prismenkonstante am Instrument weicht von {:.1} mm ab – bei LOCK am Instrument stellt das Feldbuch nichts um. Prisma am Instrument einstellen oder LOCK aus.",
+                    v.prismenkonstante_mm
+                )));
+            }
+            return Ok(());
+        }
         let lief = self.tracking;
         self.stoppe_tracking()?;
         if v.modus != MessModus::Prisma && self.verfolgt {
@@ -1510,6 +1559,7 @@ impl Werk {
     }
 
     fn messe(&mut self, zielhoehe: f64) -> Erg<TachymeterMessung> {
+        self.bemerke_lock_am_geraet()?;
         self.richte_ein()?;
         let o = self.opt();
         if self.verfolgt {
@@ -1520,10 +1570,7 @@ impl Werk {
                 self.warte_auf_stillstand(&o)?;
             }
         } else if o.vorgabe.modus == MessModus::Prisma && o.atr_vor_messung {
-            if self.lock_am_geraet()? == Some(true) {
-                // ATR ein (18005) würde den LOCK am Instrument auf ATR zurückstellen
-                self.hinweis("Info: LOCK ist am Instrument eingeschaltet – gemessen wird ohne ATR");
-            } else if sperre(&self.g.status).hat_lock {
+            if sperre(&self.g.status).hat_lock {
                 self.zustand(Zustand::Sucht);
                 self.atr_ein()?;
                 match self.ruf_lock(rpc::FINE_ADJUST, FEINSUCHE) {
@@ -1537,9 +1584,10 @@ impl Werk {
             }
         }
         self.zustand(Zustand::Misst);
-        // Ohne LOCK und ohne ATR: den aktuellen Wert der laufenden Messung übernehmen (wie iCON build)
+        // Unter LOCK und ohne LOCK/ATR: den aktuellen Wert der laufenden Messung übernehmen (wie iCON build und der
+        // ICR70-Test). Unter LOCK kein Anhalten, kein EDM-Wechsel und kein Löschen der Strecke – das beendet den LOCK.
         let mit_atr = o.atr_vor_messung && sperre(&self.g.status).hat_lock && self.gesperrt_durch.is_none() && !self.lock_vom_geraet;
-        let ergebnis = if !self.verfolgt && !mit_atr && self.dauer_gewuenscht() {
+        let ergebnis = if self.verfolgt || (!mit_atr && self.dauer_gewuenscht()) {
             self.messe_laufend(&o, zielhoehe)
         } else {
             self.stoppe_tracking()?;
@@ -1609,12 +1657,19 @@ impl Werk {
     /// „Messung speichern“: übernimmt die am Gerät anliegenden Messdaten, ohne eine Messung auszulösen.
     /// Das setzt eine laufende Streckenmessung voraus (Dauermessung des Feldbuchs, LOCK oder vom Gerät selbst).
     fn uebernimm(&mut self, zielhoehe: f64) -> Erg<TachymeterMessung> {
+        self.bemerke_lock_am_geraet()?;
         self.richte_ein()?;
         self.zustand(Zustand::Misst);
         let frisch = self.letzte_messung.take().filter(|(_, zeit)| zeit.elapsed() <= LIVE_HOECHSTALTER);
         let m = if let Some((m, zeit)) = frisch {
             self.roh('#', &format!("Speichern: laufender Wert übernommen ({} ms alt)", zeit.elapsed().as_millis()));
             m
+        } else if self.verfolgt {
+            // Unter LOCK: der nächste Wert der laufenden Verfolgung (startet sie ggf. wie der ICR70-Test)
+            let o = Optionen { anzahl: 1, ..self.opt() };
+            let mut m = self.messe_laufend(&o, zielhoehe)?;
+            m.bemerkung = "gespeichert ohne neue Messung (anliegende Messdaten)".into();
+            return Ok(m);
         } else {
             let m = match self.lies(geocom::RPC_TMC_GET_SIMPLE_MEA, "300,1", ZEIT_KURZ) {
                 Ok(m) => Some(m),
@@ -2057,10 +2112,51 @@ mod tests {
         let m = messung(&d).unwrap();
         assert!((m.schraegstrecke_m.unwrap() - w.lock().unwrap().polar().2).abs() < 1e-3);
         assert_eq!(m.lock_status.as_deref(), Some("LOCKED_IN"));
-        // Gemessen wird mit dem Standardprogramm, danach läuft das Tracking weiter
-        assert_eq!(m.edm_modus_roh, Some(3));
+        // Unter LOCK wird aus der laufenden Verfolgung gemessen: kein Wechsel des EDM-Programms
+        assert_eq!(m.edm_modus_roh, Some(EDM_LAUFEND));
         assert!(m.bemerkung.contains('3'));
         warte(5, || d.status().zustand == Zustand::Eingerastet && w.lock().unwrap().edm == EDM_LAUFEND);
+    }
+
+    #[test]
+    fn lock_taste_trennt_die_verbindung_messen_und_fast_lassen_den_lock_an() {
+        // iCR70: Die LOCK-Taste trennt die Funkverbindung; jede Umstellung danach beendet den LOCK
+        let (d, w) = starte(optionen(), |w| {
+            w.lock_empfindlich = true;
+            w.abgelehnt = [rpc::GET_LOCK_STATUS, rpc::FINE_ADJUST, rpc::SET_LOCK, rpc::LOCK_IN, rpc::SET_ATR]
+                .into_iter()
+                .map(|nr| (nr, 27))
+                .collect();
+        });
+        warte(5, || d.status().zustand == Zustand::Ruhe);
+        {
+            let mut w = w.lock().unwrap();
+            w.lock = true;
+            w.eingerastet = true;
+            w.unterbrochen = true;
+        }
+        warte(5, || d.status().neu_verbinden);
+        {
+            let mut w = w.lock().unwrap();
+            w.protokoll.clear();
+            w.unterbrochen = false;
+        }
+        warte(10, || d.status().verbunden && d.status().verfolgt && d.status().live.is_some());
+        d.sende(Auftrag::Messen(1.5));
+        let m = messung(&d).unwrap();
+        assert!(m.schraegstrecke_m.is_some());
+        assert_eq!(m.lock_status.as_deref(), Some("LOCKED_IN"));
+        d.sende(Auftrag::Uebernehmen(1.5));
+        assert!(messung(&d).unwrap().schraegstrecke_m.is_some());
+        thread::sleep(Duration::from_millis(300));
+        let w = w.lock().unwrap();
+        let p = &w.protokoll;
+        for verboten in ["%R1Q,17021,", "%R1Q,1004,", "%R1Q,18005,", "%R1Q,18007,", "%R1Q,17008,"] {
+            assert!(!p.iter().any(|z| z.starts_with(verboten)), "{verboten} gesendet");
+        }
+        assert!(!p.iter().any(|z| z.starts_with("%R1Q,2008,") && z.contains(":3")), "Messung angehalten");
+        assert!(!p.iter().any(|z| z.starts_with("%R1Q,2020,") && !z.ends_with(":7") && !z.ends_with(":6")), "EDM-Programm gewechselt");
+        assert!(w.lock && w.eingerastet, "LOCK am Instrument beendet");
     }
 
     #[test]

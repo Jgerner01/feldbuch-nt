@@ -35,6 +35,9 @@ pub struct Welt {
     pub prismenkonstante: f64,
     /// Keine Strecke im Gerät (nach TMC_DoMeasure „3“ bis zur nächsten Messung).
     pub strecke_geloescht: bool,
+    /// Wie vermutlich am iCR70 nach der LOCK-Taste: Anhalten/Löschen der Messung (2008 „3“), ein anderes als das
+    /// Trackingprogramm (2020), Zieltyp, Prismentyp, Prismenkonstante und Laser beenden den LOCK.
+    pub lock_empfindlich: bool,
     pub drehung: [f64; 2],
     pub echo: bool,
     pub unterbrochen: bool,
@@ -72,6 +75,7 @@ impl Default for Welt {
             edm: 3,
             prismenkonstante: 0.0,
             strecke_geloescht: false,
+            lock_empfindlich: false,
             drehung: [0.0; 2],
             echo: true,
             unterbrochen: false,
@@ -132,6 +136,16 @@ impl Welt {
         let im_feld = self.im_fenster(self.atr_feld, self.atr_feld);
         if let Some(a) = self.abgelehnt.iter().find(|a| a.0 == nr) {
             return (a.1, String::new());
+        }
+        let stoert = match nr {
+            2008 => w(0) as i32 == 3,
+            2020 => !matches!(w(0) as i32, 6 | 7),
+            17021 | 2024 | 1004 | rpc::SET_PRISM_TYPE => true,
+            _ => false,
+        };
+        if self.lock_empfindlich && stoert {
+            self.lock = false;
+            self.eingerastet = false;
         }
         match nr {
             rpc::MOT_START => {
